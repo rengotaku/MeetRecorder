@@ -235,7 +235,7 @@ struct ContentView: View {
                     Task { await vm.startMonitoring() }
                 }
             } else if !vm.isRecording {
-                Button("監視停止") {
+                Button("音声テスト停止") {
                     Task { await vm.stopMonitoring() }
                 }
                 .disabled(vm.isStartingMonitoring || vm.toneTestState == .running)
