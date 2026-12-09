@@ -23,7 +23,7 @@ swiftc \
     -O \
     -module-cache-path "$MODULE_CACHE" \
     -sdk "$SDK_PATH" \
-    -target x86_64-apple-macosx13.0 \
+    -target "$(uname -m)-apple-macosx13.0" \
     -framework ScreenCaptureKit \
     -framework AVFoundation \
     -framework CoreMedia \
