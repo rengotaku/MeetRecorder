@@ -64,8 +64,8 @@ final class MicAudioCapture {
             object: newEngine,
             queue: .main
         ) { [onConfigurationChange] _ in
-            // queue: .main delivers on the main thread, so this is main-actor isolated.
-            MainActor.assumeIsolated {
+            // MainActor.assumeIsolated would avoid the hop but needs Swift 5.9; README targets Swift 5.8.
+            Task { @MainActor in
                 onConfigurationChange?()
             }
         }
