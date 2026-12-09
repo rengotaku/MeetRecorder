@@ -14,6 +14,8 @@ make app
 
 テストは `make test` で実行します。
 
+アイコン（`Resources/AppIcon.icns`）は `scripts/make_icon.swift` で描いています。描画を変えたら `make icon` で作り直してください。
+
 ## 使い方
 1. `open dist/MeetRecorder.app` で起動します。
 2. Safari で Google Meet を開いた状態で「音声テスト開始」を押し、初回のみ「マイク」と「画面収録」の権限を許可します（「画面収録」許可後は一度 `Cmd + Q` で再起動してください）。

@@ -1,4 +1,4 @@
-.PHONY: help build test app
+.PHONY: help build test app icon
 
 # Command Line Tools ships the swift-testing macro plugin outside the default search path.
 TESTING_PLUGIN_DIR := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
@@ -15,3 +15,6 @@ test: ## テストを実行する
 
 app: ## dist/MeetRecorder.app を作る
 	./scripts/build_app.sh
+
+icon: ## scripts/make_icon.swift から Resources/AppIcon.icns を作り直す
+	./scripts/make_icon.sh
