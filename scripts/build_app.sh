@@ -42,6 +42,8 @@ chmod +x "$MACOS_DIR/$APP_NAME"
 SIGN_IDENTITY="MeetRecorder Local Signing"
 SIGN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 # Fail instead of silently falling back to ad-hoc signing when the keychain lookup itself fails.
+# (security exits 0 even for a missing keychain, so check the file first.)
+[[ -f "$SIGN_KEYCHAIN" ]] || { echo "error: login keychain not found: $SIGN_KEYCHAIN" >&2; exit 1; }
 IDENTITIES="$(security find-identity -p codesigning "$SIGN_KEYCHAIN")" || {
     echo "error: could not list code-signing identities in $SIGN_KEYCHAIN" >&2
     exit 1
