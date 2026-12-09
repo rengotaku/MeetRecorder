@@ -14,6 +14,12 @@ make app
 
 テストは `make test` で実行します。
 
+### 署名（初回だけ）
+```bash
+make signing-cert
+```
+署名用の自己署名証明書「MeetRecorder Local Signing」をログインキーチェーンに作ります。これがあると `make app` はその証明書で署名するので、ビルドし直しても「画面収録」と「マイク」の許可が外れません。無いときはアドホック署名になり、ビルドのたびに許可を取り直すことになります。
+
 アイコン（`Resources/AppIcon.icns`）は `scripts/make_icon.swift` で描いています。描画を変えたら `make icon` で作り直してください。
 
 ## 使い方
