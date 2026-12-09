@@ -12,7 +12,40 @@ enum SafariCaptureScope: String, CaseIterable, Identifiable {
 
 /// Captures Safari (or system-wide) audio on macOS 13+ via ScreenCaptureKit.
 final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
-    private var stream: SCStream?
+    private let streamLock = NSLock()
+    private var _stream: SCStream?
+    /// Bumped by every start/stop. A start whose generation is no longer current gives up its stream,
+    /// so a slow, superseded start cannot replace the stream of a newer one.
+    private var generation = 0
+    /// The active stream. Guarded by a lock because the delegate and outputs read it on SCStream's queues.
+    private var stream: SCStream? {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        return _stream
+    }
+
+    private func beginGeneration() -> Int {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        generation += 1
+        return generation
+    }
+
+    private func adopt(_ newStream: SCStream, generation expected: Int) -> Bool {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        guard generation == expected else { return false }
+        _stream = newStream
+        return true
+    }
+
+    private func takeStream() -> SCStream? {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        let existing = _stream
+        _stream = nil
+        return existing
+    }
     private let audioQueue = DispatchQueue(label: "com.takuyakishira.MeetRecorder.safariAudio", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "com.takuyakishira.MeetRecorder.safariVideo", qos: .background)
     private let converter = CanonicalAudioConverter()
@@ -21,15 +54,18 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var toneDetector: ToneDetector?
 
     var onStatusChange: ((String) -> Void)?
-    var onError: ((String) -> Void)?
+    /// Called when the active stream stops on its own, with the original error (e.g. SCStreamErrorDomain).
+    var onError: ((Error) -> Void)?
 
     init(ringBuffer: StereoRingBuffer) {
         self.ringBuffer = ringBuffer
         super.init()
     }
 
+    /// Throws `CancellationError` when a newer `start` or a `stop` happened while this one was starting.
     func start(scope: SafariCaptureScope) async throws {
-        await stop()
+        let myGeneration = beginGeneration()
+        await stopStream()
         ringBuffer.reset()
 
         let content: SCShareableContent
@@ -71,15 +107,22 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
 
         try await newStream.startCapture()
-        self.stream = newStream
+        guard adopt(newStream, generation: myGeneration) else {
+            try? await newStream.stopCapture()
+            throw CancellationError()
+        }
 
         let targetLabel = scope == .safariOnly ? "Safari（Google Meet）" : "システム全体"
         onStatusChange?("\(targetLabel) の音声を監視中")
     }
 
     func stop() async {
-        guard let existing = stream else { return }
-        stream = nil
+        _ = beginGeneration()
+        await stopStream()
+    }
+
+    private func stopStream() async {
+        guard let existing = takeStream() else { return }
         do {
             try await existing.stopCapture()
         } catch {
@@ -97,7 +140,8 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: - SCStreamOutput
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, sampleBuffer.isValid else { return }
+        // Drop samples from a stream that was replaced or stopped.
+        guard type == .audio, sampleBuffer.isValid, stream === self.stream else { return }
         if let converted = converter.convert(sampleBuffer: sampleBuffer) {
             ringBuffer.write(canonicalBuffer: converted)
             detectorLock.lock()
@@ -110,7 +154,9 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: - SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onError?("Safari 音声ストリームが停止しました: \(error.localizedDescription)")
+        // Ignore a stream that was already replaced by a newer one.
+        guard stream === self.stream else { return }
+        onError?(error)
     }
 
     enum CaptureError: LocalizedError {
