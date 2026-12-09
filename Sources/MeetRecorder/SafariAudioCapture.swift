@@ -17,6 +17,8 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let videoQueue = DispatchQueue(label: "com.takuyakishira.MeetRecorder.safariVideo", qos: .background)
     private let converter = CanonicalAudioConverter()
     private let ringBuffer: StereoRingBuffer
+    private let detectorLock = NSLock()
+    private var toneDetector: ToneDetector?
 
     var onStatusChange: ((String) -> Void)?
     var onError: ((String) -> Void)?
@@ -85,12 +87,23 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Routes captured audio to `detector` as well as the ring buffer; pass nil to stop.
+    func setToneDetector(_ detector: ToneDetector?) {
+        detectorLock.lock()
+        toneDetector = detector
+        detectorLock.unlock()
+    }
+
     // MARK: - SCStreamOutput
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sampleBuffer.isValid else { return }
         if let converted = converter.convert(sampleBuffer: sampleBuffer) {
             ringBuffer.write(canonicalBuffer: converted)
+            detectorLock.lock()
+            let detector = toneDetector
+            detectorLock.unlock()
+            detector?.feed(converted)
         }
     }
 

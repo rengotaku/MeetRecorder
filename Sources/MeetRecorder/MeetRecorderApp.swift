@@ -125,6 +125,8 @@ struct ContentView: View {
 
                 LevelMeterView(level: vm.safariLevel)
 
+                toneTestRow
+
                 HStack {
                     Text("音量")
                         .font(.caption)
@@ -136,6 +138,39 @@ struct ContentView: View {
                 }
             }
             .padding(6)
+        }
+    }
+
+    private var toneTestRow: some View {
+        HStack(spacing: 8) {
+            Button("テスト音で確認") {
+                Task { await vm.runToneTest() }
+            }
+            .font(.caption)
+            .disabled(vm.captureScope != .systemWide || vm.isRecording || vm.toneTestState == .running)
+
+            switch vm.toneTestState {
+            case .idle:
+                Text(vm.captureScope == .systemWide
+                     ? "1kHz のテスト音を鳴らして、取得できるか確かめます"
+                     : "取得範囲が「システム全体」のときに使えます")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            case .running:
+                ProgressView()
+                    .controlSize(.small)
+                Text("テスト音を再生中…")
+                    .font(.caption)
+            case .passed:
+                Label("テスト音を取得できました", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundColor(.green)
+            case .failed(let message):
+                Label(message, systemImage: "xmark.circle.fill")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

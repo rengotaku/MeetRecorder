@@ -2,6 +2,13 @@ import AppKit
 import Foundation
 import SwiftUI
 
+enum ToneTestState: Equatable {
+    case idle
+    case running
+    case passed
+    case failed(String)
+}
+
 @MainActor
 final class RecorderViewModel: ObservableObject {
     @Published var safariLevel: Float = 0
@@ -17,7 +24,10 @@ final class RecorderViewModel: ObservableObject {
     @Published var isFinalizing = false
     @Published var elapsedSeconds: Int = 0
 
-    @Published var captureScope: SafariCaptureScope = .safariOnly
+    @Published var captureScope: SafariCaptureScope = .safariOnly {
+        didSet { toneTestState = .idle }
+    }
+    @Published var toneTestState: ToneTestState = .idle
     @Published var saveSeparateTracks: Bool = false
     @Published var safariGain: Double = 1.0 {
         didSet { mixer.updateGains(safari: Float(safariGain), mic: Float(micGain)) }
@@ -136,6 +146,48 @@ final class RecorderViewModel: ObservableObject {
         errorMessage = "マイクの再接続に失敗しました: \(lastError?.localizedDescription ?? "不明なエラー")"
     }
 
+    /// Seconds to wait for the tone after starting playback (tone length + capture latency).
+    private static let toneTestTimeout: Double = 5
+
+    /// Plays a 1 kHz tone with afplay and checks that the system-wide capture picks it up.
+    /// Only for `.systemWide`: Safari-only capture never hears a tone played by another app.
+    func runToneTest() async {
+        guard captureScope == .systemWide, !isRecording, toneTestState != .running else { return }
+        toneTestState = .running
+        if !isMonitoring {
+            await startMonitoring()
+        }
+        guard isMonitoring, safariStatus != "エラー" else {
+            toneTestState = .failed("音声の取得を開始できませんでした。上のエラーを確認してください。")
+            return
+        }
+
+        let detector = ToneDetector()
+        safariCapture.setToneDetector(detector)
+        defer { safariCapture.setToneDetector(nil) }
+
+        let process: Process
+        do {
+            process = try TestTonePlayer.play()
+        } catch {
+            toneTestState = .failed("テスト音を再生できませんでした: \(error.localizedDescription)")
+            return
+        }
+        defer {
+            if process.isRunning { process.terminate() }
+        }
+
+        let deadline = Date().addingTimeInterval(Self.toneTestTimeout)
+        while Date() < deadline {
+            if detector.isDetected {
+                toneTestState = .passed
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        toneTestState = .failed("テスト音を検出できませんでした。出力デバイスと音量、画面収録の権限を確認してください。")
+    }
+
     func stopMonitoring() async {
         if isRecording {
             await stopRecording()
@@ -164,6 +216,7 @@ final class RecorderViewModel: ObservableObject {
     }
 
     func startRecording() async {
+        guard toneTestState != .running else { return }
         // Reject repeated taps while monitoring is still starting, and while a previous recording is being saved.
         guard !isFinalizing, !isRecording, !isStartingRecording else { return }
         isStartingRecording = true
