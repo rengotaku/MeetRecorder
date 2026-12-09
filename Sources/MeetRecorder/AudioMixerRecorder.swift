@@ -1,13 +1,14 @@
 import AVFoundation
 import Foundation
 
-struct RecordingOutput {
+struct RecordingOutput: Sendable {
     let mixedURL: URL
     let safariURL: URL?
     let micURL: URL?
 }
 
-/// Mixes Safari and microphone ring buffers on a monotonic wall-clock schedule and writes M4A (AAC) files.
+/// Mixes Safari and microphone ring buffers on a monotonic wall-clock schedule and writes 16-bit PCM CAF files.
+/// The CAF files are encoded to M4A by RecordingFinalizer after recording stops.
 final class AudioMixerRecorder {
     private let safariBuffer: StereoRingBuffer
     private let micBuffer: StereoRingBuffer
@@ -38,6 +39,7 @@ final class AudioMixerRecorder {
         }
     }
 
+    /// Starts recording and returns the CAF URLs being written.
     func startRecording(in directory: URL, saveSeparateTracks: Bool) throws -> RecordingOutput {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -45,16 +47,13 @@ final class AudioMixerRecorder {
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         let timestamp = formatter.string(from: Date())
 
-        let mixedURL = directory.appendingPathComponent("meet_\(timestamp)_mixed.m4a")
-        let safariURL = saveSeparateTracks ? directory.appendingPathComponent("meet_\(timestamp)_safari.m4a") : nil
-        let micURL = saveSeparateTracks ? directory.appendingPathComponent("meet_\(timestamp)_mic.m4a") : nil
+        let ext = RecordingFinalizer.intermediateExtension
+        let base = Self.unusedBaseName("meet_\(timestamp)", in: directory)
+        let mixedURL = directory.appendingPathComponent("\(base)_mixed.\(ext)")
+        let safariURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_safari.\(ext)") : nil
+        let micURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_mic.\(ext)") : nil
 
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: CanonicalAudio.sampleRate,
-            AVNumberOfChannelsKey: Int(CanonicalAudio.channelCount),
-            AVEncoderBitRateKey: 192_000
-        ]
+        let settings = RecordingFinalizer.intermediateSettings
 
         let newMixed = try AVAudioFile(
             forWriting: mixedURL,
@@ -93,6 +92,7 @@ final class AudioMixerRecorder {
         return output
     }
 
+    /// Stops recording, closes the CAF files and returns their URLs.
     func stopRecording() -> RecordingOutput? {
         queue.sync {
             timer?.cancel()
@@ -137,9 +137,7 @@ final class AudioMixerRecorder {
                 let m = mPtr[i] * micGain
                 sPtr[i] = max(-1.0, min(1.0, s))
                 mPtr[i] = max(-1.0, min(1.0, m))
-                // Soft-clamp mixed sum via tanh when exceeding [-1, 1] to avoid harsh digital clipping
-                let sum = s + m
-                oPtr[i] = abs(sum) > 0.95 ? tanhf(sum) : sum
+                oPtr[i] = SoftClipper.apply(s + m)
             }
         }
 
@@ -151,6 +149,23 @@ final class AudioMixerRecorder {
         } catch {
             onError?("音声ファイルの書き込みに失敗しました: \(error.localizedDescription)")
         }
+    }
+
+    /// Avoids overwriting an earlier recording (including a CAF left by a crash) that started in the same second.
+    static func unusedBaseName(_ base: String, in directory: URL) -> String {
+        let suffixes = ["mixed", "safari", "mic"]
+        let extensions = [RecordingFinalizer.intermediateExtension, RecordingFinalizer.finalExtension]
+        func isFree(_ name: String) -> Bool {
+            !suffixes.contains { suffix in
+                extensions.contains { ext in
+                    FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(name)_\(suffix).\(ext)").path)
+                }
+            }
+        }
+        if isFree(base) { return base }
+        var index = 2
+        while !isFree("\(base)-\(index)") { index += 1 }
+        return "\(base)-\(index)"
     }
 
     private func makeBuffer(frameCount: Int) -> AVAudioPCMBuffer? {

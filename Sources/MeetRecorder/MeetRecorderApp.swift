@@ -1,7 +1,11 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Owned here (not by the App struct) so quitting can stop and save a recording in progress.
+    let viewModel = RecorderViewModel()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -10,16 +14,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard viewModel.isRecording || viewModel.isFinalizing else { return .terminateNow }
+
+        if viewModel.isRecording {
+            let alert = NSAlert()
+            alert.messageText = "録音中です"
+            alert.informativeText = "録音を停止して保存してから終了しますか？"
+            alert.addButton(withTitle: "停止して終了")
+            alert.addButton(withTitle: "キャンセル")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
+
+        Task { @MainActor in
+            await self.viewModel.finishForTermination()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 @main
 struct MeetRecorderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var vm = RecorderViewModel()
 
     var body: some Scene {
         WindowGroup("MeetRecorder") {
-            ContentView(vm: vm)
+            ContentView(vm: appDelegate.viewModel)
                 .frame(minWidth: 500, minHeight: 500)
         }
         .windowResizability(.contentSize)
@@ -41,7 +63,9 @@ struct ContentView: View {
                 errorBanner(errorMessage)
             }
 
-            if let last = vm.lastRecordingOutput, !vm.isRecording {
+            if vm.isFinalizing {
+                finalizingBanner
+            } else if let last = vm.lastRecordingOutput, !vm.isRecording {
                 savedFileBanner(last)
             }
         }
@@ -196,6 +220,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(vm.isRecording ? .red : .accentColor)
+            .disabled(vm.isFinalizing)
         }
     }
 
@@ -219,6 +244,19 @@ struct ContentView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.red.opacity(0.08))
+        .cornerRadius(8)
+    }
+
+    private var finalizingBanner: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text("m4a に変換中…")
+                .font(.caption)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.1))
         .cornerRadius(8)
     }
 
