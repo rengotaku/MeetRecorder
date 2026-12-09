@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import CoreGraphics
 import Foundation
 import SwiftUI
 
@@ -18,11 +20,19 @@ final class RecorderViewModel: ObservableObject {
     @Published var micStatus: String = "未開始"
     @Published var errorMessage: String?
 
+    /// Pre-flight checklist state, refreshed when the app becomes active and every 2 s while idle.
+    @Published private(set) var micAuthorized = false
+    @Published private(set) var screenAuthorized = false
+    @Published private(set) var safariRunning = false
+
     @Published var isMonitoring = false
     @Published var isRecording = false
     /// True while CAF files are being encoded to M4A after recording stops.
     @Published var isFinalizing = false
     @Published var elapsedSeconds: Int = 0
+    /// Seconds each source has stayed below `silenceLevelThreshold` while monitoring.
+    @Published private(set) var safariSilentSeconds: Double = 0
+    @Published private(set) var micSilentSeconds: Double = 0
 
     @Published var captureScope: SafariCaptureScope = .safariOnly {
         didSet {
@@ -53,6 +63,8 @@ final class RecorderViewModel: ObservableObject {
     private lazy var mixer = AudioMixerRecorder(safariBuffer: safariBuffer, micBuffer: micBuffer)
 
     private var uiTimer: Timer?
+    private var permissionTimer: Timer?
+    private var activeObserver: NSObjectProtocol?
     private var recordingStartDate: Date?
     private var finalizeTask: Task<Void, Never>?
     private var micRestartTask: Task<Void, Never>?
@@ -94,6 +106,28 @@ final class RecorderViewModel: ObservableObject {
         mixer.onError = { [weak self] err in
             Task { @MainActor in self?.errorMessage = err }
         }
+
+        refreshPermissions()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isRecording, !self.isFinalizing else { return }
+                self.refreshPermissions()
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshPermissions() }
+        }
+    }
+
+    func refreshPermissions() {
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let screen = CGPreflightScreenCaptureAccess()
+        let safari = Self.isSafariRunning
+        if mic != micAuthorized { micAuthorized = mic }
+        if screen != screenAuthorized { screenAuthorized = screen }
+        if safari != safariRunning { safariRunning = safari }
     }
 
     func startMonitoring() async {
@@ -303,6 +337,10 @@ final class RecorderViewModel: ObservableObject {
         micBuffer.reset()
         safariLevel = 0
         micLevel = 0
+        safariSilenceStart = nil
+        micSilenceStart = nil
+        safariSilentSeconds = 0
+        micSilentSeconds = 0
         safariStatus = "停止中"
         micStatus = "停止中"
     }
@@ -410,6 +448,30 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
+    /// Level (before gain) below which a source counts as silent.
+    static let silenceLevelThreshold: Float = 0.01
+    /// Silence of at least this many seconds while recording triggers the warning.
+    static let silenceWarningSeconds: Double = 30
+
+    private var safariSilenceStart: Date?
+    private var micSilenceStart: Date?
+
+    var isSafariReconnecting: Bool { isMonitoring && safariStatus.contains("再接続") }
+    var isMicReconnecting: Bool { isMonitoring && micStatus.contains("再接続") }
+    var isWaitingForSafari: Bool { isMonitoring && safariStatus == "Safari の起動を待っています" }
+
+    var formattedElapsedTimeHMS: String {
+        let h = elapsedSeconds / 3600
+        let m = (elapsedSeconds % 3600) / 60
+        let s = elapsedSeconds % 60
+        return String(format: "%d:%02d:%02d", h, m, s)
+    }
+
+    func revealOrOpenLastRecording() {
+        guard let url = lastRecordingOutput?.mixedURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     var formattedElapsedTime: String {
         let mins = elapsedSeconds / 60
         let secs = elapsedSeconds % 60
@@ -421,12 +483,34 @@ final class RecorderViewModel: ObservableObject {
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.safariLevel = min(1, self.safariBuffer.currentLevel() * Float(self.safariGain))
-                self.micLevel = min(1, self.micBuffer.currentLevel() * Float(self.micGain))
+                let rawSafari = self.safariBuffer.currentLevel()
+                let rawMic = self.micBuffer.currentLevel()
+                self.safariLevel = min(1, rawSafari * Float(self.safariGain))
+                self.micLevel = min(1, rawMic * Float(self.micGain))
+                self.updateSilence(rawSafari: rawSafari, rawMic: rawMic)
                 if self.isRecording, let start = self.recordingStartDate {
                     self.elapsedSeconds = Int(Date().timeIntervalSince(start))
                 }
             }
         }
+    }
+
+    private func updateSilence(rawSafari: Float, rawMic: Float) {
+        let now = Date()
+        if rawSafari < Self.silenceLevelThreshold {
+            if safariSilenceStart == nil { safariSilenceStart = now }
+        } else {
+            safariSilenceStart = nil
+        }
+        if rawMic < Self.silenceLevelThreshold {
+            if micSilenceStart == nil { micSilenceStart = now }
+        } else {
+            micSilenceStart = nil
+        }
+        // Whole seconds only, so the published value changes once per second rather than every tick.
+        let safariSecs = safariSilenceStart.map { Double(Int(now.timeIntervalSince($0))) } ?? 0
+        let micSecs = micSilenceStart.map { Double(Int(now.timeIntervalSince($0))) } ?? 0
+        if safariSecs != safariSilentSeconds { safariSilentSeconds = safariSecs }
+        if micSecs != micSilentSeconds { micSilentSeconds = micSecs }
     }
 }
