@@ -37,7 +37,15 @@ cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 chmod +x "$MACOS_DIR/$APP_NAME"
 
-echo "Code-signing $APP_BUNDLE (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Sign with the fixed local identity when it exists (scripts/make_signing_cert.sh), so macOS keeps the
+# Screen Recording / Microphone permissions across rebuilds. Ad-hoc signing changes every build.
+SIGN_IDENTITY="MeetRecorder Local Signing"
+if security find-identity -p codesigning | grep -qF "\"$SIGN_IDENTITY\""; then
+    echo "Code-signing $APP_BUNDLE ($SIGN_IDENTITY)..."
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+    echo "Code-signing $APP_BUNDLE (ad-hoc; run 'make signing-cert' to keep permissions across rebuilds)..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 echo "Done: $APP_BUNDLE"

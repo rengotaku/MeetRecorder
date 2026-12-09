@@ -1,4 +1,4 @@
-.PHONY: help build test app icon
+.PHONY: help build test app icon signing-cert
 
 # Command Line Tools ships the swift-testing macro plugin outside the default search path.
 TESTING_PLUGIN_DIR := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
@@ -18,3 +18,6 @@ app: ## dist/MeetRecorder.app を作る
 
 icon: ## scripts/make_icon.swift から Resources/AppIcon.icns を作り直す
 	./scripts/make_icon.sh
+
+signing-cert: ## 署名用の自己署名証明書を作る（ビルドし直しても画面収録の許可が外れなくなる）
+	./scripts/make_signing_cert.sh
