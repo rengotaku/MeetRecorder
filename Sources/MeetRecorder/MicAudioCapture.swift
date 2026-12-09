@@ -4,10 +4,14 @@ import Foundation
 /// Captures the user's microphone audio via AVAudioEngine without routing back to speakers (no echo).
 final class MicAudioCapture {
     private var engine: AVAudioEngine?
+    private var configurationObserver: NSObjectProtocol?
     private let converter = CanonicalAudioConverter()
     private let ringBuffer: StereoRingBuffer
 
     var onStatusChange: ((String) -> Void)?
+    /// Called on the main queue when the input device or its format changes (e.g. AirPods connected).
+    /// AVAudioEngine stops itself in that case, so the owner must call `start()` again.
+    var onConfigurationChange: (() -> Void)?
 
     init(ringBuffer: StereoRingBuffer) {
         self.ringBuffer = ringBuffer
@@ -54,12 +58,23 @@ final class MicAudioCapture {
         newEngine.prepare()
         try newEngine.start()
         self.engine = newEngine
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: newEngine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.onConfigurationChange?()
+        }
 
         let deviceName = AVCaptureDevice.default(for: .audio)?.localizedName ?? "デフォルトマイク"
         onStatusChange?("マイク監視中（\(deviceName)）")
     }
 
     func stop() {
+        if let observer = configurationObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configurationObserver = nil
+        }
         guard let existing = engine else { return }
         existing.inputNode.removeTap(onBus: 0)
         existing.stop()

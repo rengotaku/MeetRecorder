@@ -13,6 +13,8 @@ final class RecorderViewModel: ObservableObject {
 
     @Published var isMonitoring = false
     @Published var isRecording = false
+    /// True while CAF files are being encoded to M4A after recording stops.
+    @Published var isFinalizing = false
     @Published var elapsedSeconds: Int = 0
 
     @Published var captureScope: SafariCaptureScope = .safariOnly
@@ -35,6 +37,7 @@ final class RecorderViewModel: ObservableObject {
 
     private var uiTimer: Timer?
     private var recordingStartDate: Date?
+    private var finalizeTask: Task<Void, Never>?
 
     init() {
         let musicDir = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
@@ -52,6 +55,9 @@ final class RecorderViewModel: ObservableObject {
         }
         micCapture.onStatusChange = { [weak self] status in
             Task { @MainActor in self?.micStatus = status }
+        }
+        micCapture.onConfigurationChange = { [weak self] in
+            Task { @MainActor in await self?.restartMicCapture() }
         }
         mixer.onError = { [weak self] err in
             Task { @MainActor in self?.errorMessage = err }
@@ -94,9 +100,21 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
+    /// Re-creates the mic engine after the input device changed; AVAudioEngine stops itself in that case.
+    func restartMicCapture() async {
+        guard isMonitoring else { return }
+        micStatus = "入力デバイスの変更を検知。再接続中"
+        do {
+            try await micCapture.start()
+        } catch {
+            micStatus = "エラー"
+            errorMessage = "マイクの再接続に失敗しました: \(error.localizedDescription)"
+        }
+    }
+
     func stopMonitoring() async {
         if isRecording {
-            stopRecording()
+            await stopRecording()
         }
         uiTimer?.invalidate()
         uiTimer = nil
@@ -113,13 +131,14 @@ final class RecorderViewModel: ObservableObject {
 
     func toggleRecording() async {
         if isRecording {
-            stopRecording()
+            await stopRecording()
         } else {
             await startRecording()
         }
     }
 
     func startRecording() async {
+        guard !isFinalizing else { return }
         errorMessage = nil
         if !isMonitoring {
             await startMonitoring()
@@ -138,13 +157,36 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
-    func stopRecording() {
-        let output = mixer.stopRecording()
-        if let output {
-            lastRecordingOutput = output
-        }
+    func stopRecording() async {
+        let recorded = mixer.stopRecording()
         isRecording = false
         recordingStartDate = nil
+        guard let recorded else { return }
+
+        lastRecordingOutput = recorded
+        isFinalizing = true
+        let task = Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                RecordingFinalizer.finalize(recorded)
+            }.value
+            guard let self else { return }
+            self.lastRecordingOutput = result.output
+            if !result.failures.isEmpty {
+                self.errorMessage = result.failures.joined(separator: "\n")
+            }
+            self.isFinalizing = false
+            self.finalizeTask = nil
+        }
+        finalizeTask = task
+        await task.value
+    }
+
+    /// Stops any recording in progress and waits until its files are finalized. Used before the app quits.
+    func finishForTermination() async {
+        if isRecording {
+            await stopRecording()
+        }
+        await finalizeTask?.value
     }
 
     func chooseSaveDirectory() {
