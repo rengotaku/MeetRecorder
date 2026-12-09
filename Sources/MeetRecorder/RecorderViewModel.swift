@@ -61,7 +61,7 @@ final class RecorderViewModel: ObservableObject {
             Task { @MainActor in self?.micStatus = status }
         }
         micCapture.onConfigurationChange = { [weak self] in
-            Task { @MainActor in self?.scheduleMicRestart() }
+            self?.scheduleMicRestart()
         }
         mixer.onError = { [weak self] err in
             Task { @MainActor in self?.errorMessage = err }

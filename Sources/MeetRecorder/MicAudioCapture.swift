@@ -9,9 +9,10 @@ final class MicAudioCapture {
     private let ringBuffer: StereoRingBuffer
 
     var onStatusChange: ((String) -> Void)?
-    /// Called on the main queue when the input device or its format changes (e.g. AirPods connected).
+    /// Called on the main actor when the input device or its format changes (e.g. AirPods connected).
     /// AVAudioEngine stops itself in that case, so the owner must call `start()` again.
-    var onConfigurationChange: (() -> Void)?
+    /// Set it before `start()`; the value at `start()` time is used.
+    var onConfigurationChange: (@MainActor @Sendable () -> Void)?
 
     init(ringBuffer: StereoRingBuffer) {
         self.ringBuffer = ringBuffer
@@ -62,8 +63,11 @@ final class MicAudioCapture {
             forName: .AVAudioEngineConfigurationChange,
             object: newEngine,
             queue: .main
-        ) { [weak self] _ in
-            self?.onConfigurationChange?()
+        ) { [onConfigurationChange] _ in
+            // MainActor.assumeIsolated would avoid the hop but needs Swift 5.9; README targets Swift 5.8.
+            Task { @MainActor in
+                onConfigurationChange?()
+            }
         }
 
         let deviceName = AVCaptureDevice.default(for: .audio)?.localizedName ?? "デフォルトマイク"
