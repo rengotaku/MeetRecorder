@@ -49,7 +49,10 @@ final class RecorderViewModel: ObservableObject {
     private var recordingStartDate: Date?
     private var finalizeTask: Task<Void, Never>?
     private var micRestartTask: Task<Void, Never>?
-    private var isStartingRecording = false
+    /// True while `startRecording()` waits for monitoring to start; blocks the tone test.
+    @Published private(set) var isStartingRecording = false
+    /// True while captures are being started; the stop button is disabled so a stop cannot race the start.
+    @Published private(set) var isStartingMonitoring = false
 
     private static let micRestartAttempts = 5
 
@@ -83,6 +86,8 @@ final class RecorderViewModel: ObservableObject {
         var errors: [String] = []
         // Set before starting captures so a device change during startup still triggers a mic restart.
         isMonitoring = true
+        isStartingMonitoring = true
+        defer { isStartingMonitoring = false }
 
         do {
             try await micCapture.start()
@@ -152,7 +157,7 @@ final class RecorderViewModel: ObservableObject {
     /// Plays a 1 kHz tone with afplay and checks that the system-wide capture picks it up.
     /// Only for `.systemWide`: Safari-only capture never hears a tone played by another app.
     func runToneTest() async {
-        guard captureScope == .systemWide, !isRecording, toneTestState != .running else { return }
+        guard captureScope == .systemWide, !isRecording, !isStartingRecording, toneTestState != .running else { return }
         toneTestState = .running
         if !isMonitoring {
             await startMonitoring()
@@ -224,6 +229,11 @@ final class RecorderViewModel: ObservableObject {
         errorMessage = nil
         if !isMonitoring {
             await startMonitoring()
+        }
+        // The tone test may have started while monitoring was starting; never record its tone.
+        guard toneTestState != .running else {
+            errorMessage = "テスト音の確認中は録音を開始できません。"
+            return
         }
 
         do {

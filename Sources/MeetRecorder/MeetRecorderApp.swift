@@ -122,6 +122,8 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                // Changing scope mid-test would restart the capture under a running test.
+                .disabled(vm.toneTestState == .running)
 
                 LevelMeterView(level: vm.safariLevel)
 
@@ -147,7 +149,8 @@ struct ContentView: View {
                 Task { await vm.runToneTest() }
             }
             .font(.caption)
-            .disabled(vm.captureScope != .systemWide || vm.isRecording || vm.toneTestState == .running)
+            .disabled(vm.captureScope != .systemWide || vm.isRecording || vm.isStartingRecording
+                      || vm.toneTestState == .running)
 
             switch vm.toneTestState {
             case .idle:
@@ -240,6 +243,7 @@ struct ContentView: View {
                 Button("監視停止") {
                     Task { await vm.stopMonitoring() }
                 }
+                .disabled(vm.isStartingMonitoring || vm.toneTestState == .running)
             }
 
             Spacer()
