@@ -12,7 +12,13 @@ enum SafariCaptureScope: String, CaseIterable, Identifiable {
 
 /// Captures Safari (or system-wide) audio on macOS 13+ via ScreenCaptureKit.
 final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
-    private var stream: SCStream?
+    private let streamLock = NSLock()
+    private var _stream: SCStream?
+    /// The active stream. Guarded by a lock because the delegate reads it on SCStream's queue.
+    private var stream: SCStream? {
+        get { streamLock.lock(); defer { streamLock.unlock() }; return _stream }
+        set { streamLock.lock(); _stream = newValue; streamLock.unlock() }
+    }
     private let audioQueue = DispatchQueue(label: "com.takuyakishira.MeetRecorder.safariAudio", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "com.takuyakishira.MeetRecorder.safariVideo", qos: .background)
     private let converter = CanonicalAudioConverter()
@@ -110,6 +116,8 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: - SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        // Ignore a stream that was already replaced by a newer one.
+        guard stream === self.stream else { return }
         onError?("Safari 音声ストリームが停止しました: \(error.localizedDescription)")
     }
 

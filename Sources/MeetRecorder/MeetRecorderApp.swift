@@ -71,11 +71,6 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(width: 520)
-        .onChange(of: vm.captureScope) { _ in
-            if vm.isMonitoring {
-                Task { await vm.restartSafariCapture() }
-            }
-        }
     }
 
     private var headerSection: some View {
@@ -234,12 +229,12 @@ struct ContentView: View {
 
     private var controlsSection: some View {
         HStack(spacing: 12) {
-            Button(vm.isMonitoring ? "監視を再接続" : "音声テスト開始") {
-                Task { await vm.startMonitoring() }
-            }
-            .disabled(vm.isRecording)
-
-            if vm.isMonitoring && !vm.isRecording {
+            // Stopped captures reconnect automatically, so there is no manual reconnect button.
+            if !vm.isMonitoring {
+                Button("音声テスト開始") {
+                    Task { await vm.startMonitoring() }
+                }
+            } else if !vm.isRecording {
                 Button("監視停止") {
                     Task { await vm.stopMonitoring() }
                 }
