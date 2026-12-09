@@ -38,6 +38,10 @@ final class RecorderViewModel: ObservableObject {
     private var uiTimer: Timer?
     private var recordingStartDate: Date?
     private var finalizeTask: Task<Void, Never>?
+    private var micRestartTask: Task<Void, Never>?
+    private var isStartingRecording = false
+
+    private static let micRestartAttempts = 5
 
     init() {
         let musicDir = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
@@ -57,7 +61,7 @@ final class RecorderViewModel: ObservableObject {
             Task { @MainActor in self?.micStatus = status }
         }
         micCapture.onConfigurationChange = { [weak self] in
-            Task { @MainActor in await self?.restartMicCapture() }
+            Task { @MainActor in self?.scheduleMicRestart() }
         }
         mixer.onError = { [weak self] err in
             Task { @MainActor in self?.errorMessage = err }
@@ -67,6 +71,8 @@ final class RecorderViewModel: ObservableObject {
     func startMonitoring() async {
         errorMessage = nil
         var errors: [String] = []
+        // Set before starting captures so a device change during startup still triggers a mic restart.
+        isMonitoring = true
 
         do {
             try await micCapture.start()
@@ -82,7 +88,6 @@ final class RecorderViewModel: ObservableObject {
             errors.append(error.localizedDescription)
         }
 
-        isMonitoring = true
         startUITimer()
 
         if !errors.isEmpty {
@@ -100,22 +105,44 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
-    /// Re-creates the mic engine after the input device changed; AVAudioEngine stops itself in that case.
-    func restartMicCapture() async {
-        guard isMonitoring else { return }
-        micStatus = "入力デバイスの変更を検知。再接続中"
-        do {
-            try await micCapture.start()
-        } catch {
-            micStatus = "エラー"
-            errorMessage = "マイクの再接続に失敗しました: \(error.localizedDescription)"
+    private func scheduleMicRestart() {
+        micRestartTask?.cancel()
+        micRestartTask = Task { @MainActor [weak self] in
+            await self?.restartMicCapture()
         }
+    }
+
+    /// Re-creates the mic engine after the input device changed; AVAudioEngine stops itself in that case.
+    /// Retries a few times because the new device may not be ready yet (e.g. while Bluetooth switches).
+    private func restartMicCapture() async {
+        var lastError: Error?
+        for attempt in 1...Self.micRestartAttempts {
+            guard isMonitoring, !Task.isCancelled else { return }
+            micStatus = "入力デバイスの変更を検知。再接続中（\(attempt)/\(Self.micRestartAttempts)）"
+            do {
+                try await micCapture.start()
+                if !isMonitoring {
+                    // Monitoring was stopped while the engine was starting.
+                    micCapture.stop()
+                }
+                return
+            } catch {
+                lastError = error
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        guard isMonitoring else { return }
+        micStatus = "エラー"
+        errorMessage = "マイクの再接続に失敗しました: \(lastError?.localizedDescription ?? "不明なエラー")"
     }
 
     func stopMonitoring() async {
         if isRecording {
             await stopRecording()
         }
+        isMonitoring = false
+        micRestartTask?.cancel()
+        micRestartTask = nil
         uiTimer?.invalidate()
         uiTimer = nil
         micCapture.stop()
@@ -126,7 +153,6 @@ final class RecorderViewModel: ObservableObject {
         micLevel = 0
         safariStatus = "停止中"
         micStatus = "停止中"
-        isMonitoring = false
     }
 
     func toggleRecording() async {
@@ -138,7 +164,10 @@ final class RecorderViewModel: ObservableObject {
     }
 
     func startRecording() async {
-        guard !isFinalizing else { return }
+        // Reject repeated taps while monitoring is still starting, and while a previous recording is being saved.
+        guard !isFinalizing, !isRecording, !isStartingRecording else { return }
+        isStartingRecording = true
+        defer { isStartingRecording = false }
         errorMessage = nil
         if !isMonitoring {
             await startMonitoring()

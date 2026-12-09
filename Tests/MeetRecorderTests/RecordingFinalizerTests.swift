@@ -63,6 +63,49 @@ struct RecordingFinalizerTests {
         #expect(!FileManager.default.fileExists(atPath: broken.deletingPathExtension().appendingPathExtension("m4a").path))
     }
 
+    @Test func doesNotOverwriteExistingM4A() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let caf = dir.appendingPathComponent("meet_test_mixed.caf")
+        let existing = dir.appendingPathComponent("meet_test_mixed.m4a")
+        let earlier = Data("earlier recording".utf8)
+        try earlier.write(to: existing)
+        try writeCAF(to: caf, frames: 48_000)
+
+        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: caf, safariURL: nil, micURL: nil))
+
+        #expect(result.failures.isEmpty)
+        #expect(result.output.mixedURL.lastPathComponent == "meet_test_mixed_2.m4a")
+        #expect(try Data(contentsOf: existing) == earlier)
+    }
+
+    @Test func failedConversionKeepsExistingM4A() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let broken = dir.appendingPathComponent("meet_test_mixed.caf")
+        let existing = dir.appendingPathComponent("meet_test_mixed.m4a")
+        let earlier = Data("earlier recording".utf8)
+        try earlier.write(to: existing)
+        try Data("not audio".utf8).write(to: broken)
+
+        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: broken, safariURL: nil, micURL: nil))
+
+        #expect(result.failures.count == 1)
+        #expect(try Data(contentsOf: existing) == earlier)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("partial") }
+        #expect(leftovers.isEmpty)
+    }
+
+    @Test func recordingBaseNameSkipsExistingFiles() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x")
+        try Data().write(to: dir.appendingPathComponent("meet_x_mixed.caf"))
+        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x-2")
+        try Data().write(to: dir.appendingPathComponent("meet_x-2_mic.m4a"))
+        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x-3")
+    }
+
     /// Simulates a crash: the CAF is copied while its writer is still open (never finalized).
     @Test func unfinalizedCAFIsStillReadable() throws {
         let dir = try makeTempDirectory()

@@ -48,9 +48,10 @@ final class AudioMixerRecorder {
         let timestamp = formatter.string(from: Date())
 
         let ext = RecordingFinalizer.intermediateExtension
-        let mixedURL = directory.appendingPathComponent("meet_\(timestamp)_mixed.\(ext)")
-        let safariURL = saveSeparateTracks ? directory.appendingPathComponent("meet_\(timestamp)_safari.\(ext)") : nil
-        let micURL = saveSeparateTracks ? directory.appendingPathComponent("meet_\(timestamp)_mic.\(ext)") : nil
+        let base = Self.unusedBaseName("meet_\(timestamp)", in: directory)
+        let mixedURL = directory.appendingPathComponent("\(base)_mixed.\(ext)")
+        let safariURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_safari.\(ext)") : nil
+        let micURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_mic.\(ext)") : nil
 
         let settings = RecordingFinalizer.intermediateSettings
 
@@ -148,6 +149,23 @@ final class AudioMixerRecorder {
         } catch {
             onError?("音声ファイルの書き込みに失敗しました: \(error.localizedDescription)")
         }
+    }
+
+    /// Avoids overwriting an earlier recording (including a CAF left by a crash) that started in the same second.
+    static func unusedBaseName(_ base: String, in directory: URL) -> String {
+        let suffixes = ["mixed", "safari", "mic"]
+        let extensions = [RecordingFinalizer.intermediateExtension, RecordingFinalizer.finalExtension]
+        func isFree(_ name: String) -> Bool {
+            !suffixes.contains { suffix in
+                extensions.contains { ext in
+                    FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(name)_\(suffix).\(ext)").path)
+                }
+            }
+        }
+        if isFree(base) { return base }
+        var index = 2
+        while !isFree("\(base)-\(index)") { index += 1 }
+        return "\(base)-\(index)"
     }
 
     private func makeBuffer(frameCount: Int) -> AVAudioPCMBuffer? {

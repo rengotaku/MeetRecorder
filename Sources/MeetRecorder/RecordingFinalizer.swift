@@ -32,8 +32,7 @@ enum RecordingFinalizer {
         func finalizeOne(_ source: URL) -> URL {
             let destination = source.deletingPathExtension().appendingPathExtension(finalExtension)
             do {
-                try convertToM4A(source: source, destination: destination)
-                return destination
+                return try convertToM4A(source: source, destination: destination)
             } catch {
                 failures.append("\(source.lastPathComponent) の m4a 変換に失敗しました（CAF のまま残しています）: \(error.localizedDescription)")
                 return source
@@ -48,14 +47,46 @@ enum RecordingFinalizer {
         return Result(output: output, failures: failures)
     }
 
-    static func convertToM4A(source: URL, destination: URL) throws {
+    /// Encodes `source` to a temporary file next to it, then moves it to `destination`
+    /// (or a numbered name if that already exists) without overwriting anything.
+    /// Returns the URL actually written. The source is removed only after the move succeeds.
+    @discardableResult
+    static func convertToM4A(source: URL, destination: URL) throws -> URL {
+        let fileManager = FileManager.default
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).partial.\(finalExtension)")
         do {
-            try encode(source: source, destination: destination)
+            try encode(source: source, destination: temporary)
         } catch {
-            try? FileManager.default.removeItem(at: destination)
+            try? fileManager.removeItem(at: temporary)
             throw error
         }
-        try FileManager.default.removeItem(at: source)
+
+        let finalURL = availableURL(for: destination)
+        do {
+            // moveItem fails instead of overwriting when finalURL already exists.
+            try fileManager.moveItem(at: temporary, to: finalURL)
+        } catch {
+            try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+        try fileManager.removeItem(at: source)
+        return finalURL
+    }
+
+    /// Returns `url` if nothing exists there, otherwise `name_2.ext`, `name_3.ext`, ...
+    static func availableURL(for url: URL) -> URL {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: url.path) else { return url }
+        let directory = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        var index = 2
+        while true {
+            let candidate = directory.appendingPathComponent("\(base)_\(index)").appendingPathExtension(ext)
+            if !fileManager.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
     }
 
     /// Kept as a separate function so both AVAudioFile objects are released (and the M4A is
