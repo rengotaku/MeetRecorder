@@ -448,13 +448,17 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
-    /// Level (before gain) below which a source counts as silent.
+    /// Level (after gain) below which a source counts as silent.
     static let silenceLevelThreshold: Float = 0.01
     /// Silence of at least this many seconds while recording triggers the warning.
     static let silenceWarningSeconds: Double = 30
 
     private var safariSilenceStart: Date?
     private var micSilenceStart: Date?
+
+    var isMicCapturing: Bool { isMonitoring && micStatus.hasPrefix("マイク監視中") }
+    var isSafariNotCapturing: Bool { isMonitoring && !isSafariCapturing }
+    var isMicNotCapturing: Bool { isMonitoring && !isMicCapturing }
 
     var isSafariReconnecting: Bool { isMonitoring && safariStatus.contains("再接続") }
     var isMicReconnecting: Bool { isMonitoring && micStatus.contains("再接続") }
@@ -483,11 +487,12 @@ final class RecorderViewModel: ObservableObject {
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let rawSafari = self.safariBuffer.currentLevel()
-                let rawMic = self.micBuffer.currentLevel()
-                self.safariLevel = min(1, rawSafari * Float(self.safariGain))
-                self.micLevel = min(1, rawMic * Float(self.micGain))
-                self.updateSilence(rawSafari: rawSafari, rawMic: rawMic)
+                // Levels are post-gain, and zero while the source is not capturing (no stale readings).
+                let safariLevel = self.isSafariCapturing ? min(1, self.safariBuffer.currentLevel() * Float(self.safariGain)) : 0
+                let micLevel = self.isMicCapturing ? min(1, self.micBuffer.currentLevel() * Float(self.micGain)) : 0
+                self.safariLevel = safariLevel
+                self.micLevel = micLevel
+                self.updateSilence(rawSafari: safariLevel, rawMic: micLevel)
                 if self.isRecording, let start = self.recordingStartDate {
                     self.elapsedSeconds = Int(Date().timeIntervalSince(start))
                 }

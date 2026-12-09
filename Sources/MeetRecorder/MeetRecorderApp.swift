@@ -88,10 +88,19 @@ struct ContentView: View {
             switch phase {
             case .preparing:
                 checklistSection(showOnlyFailures: false)
-                primaryButton(title: "音声テスト開始", tint: nil, shortcut: false) {
-                    Task { await vm.startMonitoring() }
+                primaryButton(title: "● 録音開始", tint: .red, shortcut: true) {
+                    Task { await vm.toggleRecording() }
                 }
-                .disabled(vm.isStartingMonitoring)
+                .disabled(vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running)
+                HStack {
+                    Spacer()
+                    Button("音声テスト開始") {
+                        Task { await vm.startMonitoring() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(vm.isStartingRecording || vm.isStartingMonitoring)
+                }
             case .ready:
                 metersSection
                 checklistSection(showOnlyFailures: true)
@@ -101,11 +110,15 @@ struct ContentView: View {
                 primaryButton(title: showsSavedCard ? "● 新しく録音" : "● 録音開始", tint: .red, shortcut: true) {
                     Task { await vm.toggleRecording() }
                 }
-                .disabled(vm.isStartingRecording || vm.toneTestState == .running)
+                .disabled(vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running)
                 secondaryActionsRow
             case .recording:
                 elapsedTimeView
                 metersSection
+                HStack(spacing: 16) {
+                    gainRow(title: "相手の声", value: $vm.safariGain)
+                    gainRow(title: "自分の声", value: $vm.micGain)
+                }
                 if let warning = silenceWarning {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
@@ -284,22 +297,29 @@ struct ContentView: View {
                     state: sourceState(
                         waiting: vm.isWaitingForSafari,
                         reconnecting: vm.isSafariReconnecting,
+                        notCapturing: vm.isSafariNotCapturing,
                         level: vm.safariLevel
                     )
                 )
                 meterRow(
                     label: "自分の声（マイク）",
                     level: vm.micLevel,
-                    state: sourceState(waiting: false, reconnecting: vm.isMicReconnecting, level: vm.micLevel)
+                    state: sourceState(
+                        waiting: false,
+                        reconnecting: vm.isMicReconnecting,
+                        notCapturing: vm.isMicNotCapturing,
+                        level: vm.micLevel
+                    )
                 )
             }
             .padding(6)
         }
     }
 
-    private func sourceState(waiting: Bool, reconnecting: Bool, level: Float) -> (text: String, color: Color) {
+    private func sourceState(waiting: Bool, reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
         if waiting { return ("Safari の起動を待っています", .secondary) }
         if reconnecting { return ("再接続中", .orange) }
+        if notCapturing { return ("停止", .orange) }
         if level < RecorderViewModel.silenceLevelThreshold { return ("無音", .secondary) }
         return ("聞こえています", .green)
     }
@@ -335,13 +355,14 @@ struct ContentView: View {
     private var silenceWarning: String? {
         let limit = RecorderViewModel.silenceWarningSeconds
         var problems: [String] = []
-        if vm.isSafariReconnecting || vm.isWaitingForSafari {
-            problems.append("\(safariLabel)が途切れています（再接続中）")
+        if vm.isSafariNotCapturing {
+            let reason = vm.isWaitingForSafari ? "Safari の起動待ち" : "再接続中・停止"
+            problems.append("\(safariLabel)が取得できていません（\(reason)）")
         } else if vm.safariSilentSeconds >= limit {
             problems.append("\(safariLabel)が \(Int(vm.safariSilentSeconds)) 秒間無音です")
         }
-        if vm.isMicReconnecting {
-            problems.append("自分の声（マイク）が途切れています（再接続中）")
+        if vm.isMicNotCapturing {
+            problems.append("自分の声（マイク）が取得できていません（再接続中・停止）")
         } else if vm.micSilentSeconds >= limit {
             problems.append("自分の声（マイク）が \(Int(vm.micSilentSeconds)) 秒間無音です")
         }
