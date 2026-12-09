@@ -19,3 +19,22 @@ struct ReconnectPolicyTests {
         #expect(ReconnectPolicy.isRetryable(NSError(domain: "SCStreamErrorDomain", code: -3805)))
     }
 }
+
+import ScreenCaptureKit
+
+struct ReconnectPolicyStreamErrorTests {
+    private func streamError(_ code: SCStreamError.Code) -> NSError {
+        NSError(domain: SCStreamErrorDomain, code: code.rawValue)
+    }
+
+    @Test func userStopAndPermissionStreamErrorsStopRetrying() {
+        #expect(!ReconnectPolicy.isRetryable(streamError(.userStopped)))
+        #expect(!ReconnectPolicy.isRetryable(streamError(.userDeclined)))
+        #expect(!ReconnectPolicy.isRetryable(streamError(.missingEntitlements)))
+    }
+
+    @Test func droppedStreamIsRetried() {
+        #expect(ReconnectPolicy.isRetryable(streamError(.failedToStart)))
+        #expect(ReconnectPolicy.isRetryable(streamError(.attemptToStopStreamState)))
+    }
+}

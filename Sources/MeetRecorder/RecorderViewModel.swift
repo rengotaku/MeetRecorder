@@ -70,10 +70,17 @@ final class RecorderViewModel: ObservableObject {
         safariCapture.onStatusChange = { [weak self] status in
             Task { @MainActor in self?.safariStatus = status }
         }
-        safariCapture.onError = { [weak self] _ in
+        safariCapture.onError = { [weak self] error in
             Task { @MainActor in
                 guard let self, self.isMonitoring else { return }
                 self.isSafariCapturing = false
+                guard ReconnectPolicy.isRetryable(error) else {
+                    // e.g. stopped by the user from the OS: stay stopped until monitoring is started again.
+                    self.safariReconnectTask?.cancel()
+                    self.safariStatus = "停止"
+                    self.errorMessage = "Safari（システム）音声の取得が停止しました: \(error.localizedDescription)"
+                    return
+                }
                 self.safariStatus = "停止。再接続します"
                 self.scheduleSafariReconnect()
             }
@@ -115,6 +122,8 @@ final class RecorderViewModel: ObservableObject {
             do {
                 try await safariCapture.start(scope: captureScope)
                 isSafariCapturing = true
+            } catch is CancellationError {
+                // Superseded by a newer start (e.g. scope changed); that one reports its own result.
             } catch {
                 if ReconnectPolicy.isRetryable(error) {
                     scheduleSafariReconnect()
@@ -144,6 +153,7 @@ final class RecorderViewModel: ObservableObject {
     /// because the new device may take a while to appear (e.g. while Bluetooth switches).
     private func restartMicCapture() async {
         var failures = 0
+        var reportedMessage: String?
         while isMonitoring, !Task.isCancelled {
             micStatus = failures == 0 ? "マイクを再接続中" : "マイクを再接続中（\(failures + 1) 回目）"
             do {
@@ -151,8 +161,8 @@ final class RecorderViewModel: ObservableObject {
                 if !isMonitoring {
                     // Monitoring was stopped while the engine was starting.
                     micCapture.stop()
-                } else if failures >= ReconnectPolicy.failuresBeforeReporting {
-                    errorMessage = nil // clear the "still reconnecting" message
+                } else {
+                    clearErrorMessage(ifEqualTo: reportedMessage)
                 }
                 return
             } catch {
@@ -163,10 +173,18 @@ final class RecorderViewModel: ObservableObject {
                 }
                 failures += 1
                 if failures == ReconnectPolicy.failuresBeforeReporting {
-                    errorMessage = "マイクに再接続できていません（再試行を続けます）: \(error.localizedDescription)"
+                    reportedMessage = "マイクに再接続できていません（再試行を続けます）: \(error.localizedDescription)"
+                    errorMessage = reportedMessage
                 }
             }
             try? await Task.sleep(nanoseconds: UInt64(ReconnectPolicy.delay(afterFailures: failures) * 1_000_000_000))
+        }
+    }
+
+    /// Clears the banner only if it still shows `message`, so other errors (e.g. a failed save) stay visible.
+    private func clearErrorMessage(ifEqualTo message: String?) {
+        if let message, errorMessage == message {
+            errorMessage = nil
         }
     }
 
@@ -185,8 +203,11 @@ final class RecorderViewModel: ObservableObject {
     /// launch in Safari-only mode, and backs off up to 5 s between failed attempts.
     private func reconnectSafariCapture() async {
         var failures = 0
+        var reportedMessage: String?
         while isMonitoring, !Task.isCancelled {
             if captureScope == .safariOnly, !Self.isSafariRunning {
+                // Stop a previous (e.g. system-wide) stream first so its audio is not recorded while waiting.
+                await safariCapture.stop()
                 isSafariCapturing = false
                 safariStatus = "Safari の起動を待っています"
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -200,10 +221,10 @@ final class RecorderViewModel: ObservableObject {
                     return
                 }
                 isSafariCapturing = true
-                if failures >= ReconnectPolicy.failuresBeforeReporting {
-                    errorMessage = nil // clear the "still reconnecting" message
-                }
+                clearErrorMessage(ifEqualTo: reportedMessage)
                 return
+            } catch is CancellationError {
+                return // superseded by a newer start or a stop
             } catch {
                 isSafariCapturing = false
                 guard ReconnectPolicy.isRetryable(error) else {
@@ -214,7 +235,8 @@ final class RecorderViewModel: ObservableObject {
                 failures += 1
                 safariStatus = "再接続中（\(failures) 回目）"
                 if failures == ReconnectPolicy.failuresBeforeReporting {
-                    errorMessage = "Safari（システム）音声に再接続できていません（再試行を続けます）: \(error.localizedDescription)"
+                    reportedMessage = "Safari（システム）音声に再接続できていません（再試行を続けます）: \(error.localizedDescription)"
+                    errorMessage = reportedMessage
                 }
             }
             try? await Task.sleep(nanoseconds: UInt64(ReconnectPolicy.delay(afterFailures: failures) * 1_000_000_000))
