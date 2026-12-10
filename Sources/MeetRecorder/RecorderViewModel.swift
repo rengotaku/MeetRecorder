@@ -55,6 +55,8 @@ final class RecorderViewModel: ObservableObject {
 
     @Published var saveDirectory: URL
     @Published var lastRecordingOutput: RecordingOutput?
+    /// 詳細設定のシートを開いているか（このビルド環境では View 側の @State が使えないため、ここで持つ）
+    @Published var isShowingAdvancedSettings = false
 
     private let safariBuffer = StereoRingBuffer()
     private let micBuffer = StereoRingBuffer()
@@ -376,6 +378,8 @@ final class RecorderViewModel: ObservableObject {
             recordingStartDate = Date()
             elapsedSeconds = 0
             isRecording = true
+            // 前回のテスト音の結果は、録音後の保存完了の表示より古いので消す
+            toneTestState = .idle
             startUITimer()
         } catch {
             errorMessage = "録音開始に失敗しました: \(error.localizedDescription)"

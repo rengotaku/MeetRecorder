@@ -41,9 +41,8 @@ struct MeetRecorderApp: App {
 
     var body: some Scene {
         WindowGroup("MeetRecorder") {
+            // 区画の高さを固定しているので、ウィンドウの大きさは中身で決まり、状態が変わっても変わらない
             ContentView(vm: appDelegate.viewModel)
-                // 上揃えにして、詳細設定の開閉で上の要素が上下に動かないようにする
-                .frame(minWidth: 500, minHeight: 500, alignment: .top)
         }
         .windowResizability(.contentSize)
     }
@@ -59,9 +58,15 @@ enum ScreenPhase {
 struct ContentView: View {
     @ObservedObject var vm: RecorderViewModel
 
-    private var micAuthorized: Bool { vm.micAuthorized }
-    private var screenAuthorized: Bool { vm.screenAuthorized }
-    private var safariRunning: Bool { vm.safariRunning }
+    /// 区画の高さ。全状態で同じ高さにして、状態や表示内容が変わっても要素が上下に動かないようにする。
+    private enum SlotHeight {
+        static let header: CGFloat = 44
+        static let time: CGFloat = 56
+        static let source: CGFloat = 86
+        static let message: CGFloat = 52
+        static let main: CGFloat = 44
+        static let secondary: CGFloat = 28
+    }
 
     private var phase: ScreenPhase {
         if vm.isFinalizing { return .finalizing }
@@ -70,86 +75,59 @@ struct ContentView: View {
         return .preparing
     }
 
-    private var showsSavedCard: Bool {
-        phase == .ready && vm.lastRecordingOutput != nil
-    }
-
     private var safariLabel: String {
         vm.captureScope == .systemWide ? "相手の声（システム）" : "相手の声（Safari）"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             headerSection
-
-            if let errorMessage = vm.errorMessage {
-                errorBanner(errorMessage)
+                .frame(height: SlotHeight.header, alignment: .leading)
+            elapsedTimeView
+                .frame(maxWidth: .infinity)
+                .frame(height: SlotHeight.time)
+            VStack(spacing: 8) {
+                sourceBox(
+                    label: safariLabel,
+                    issue: safariIssue,
+                    level: vm.safariLevel,
+                    state: sourceState(
+                        waiting: vm.isWaitingForSafari,
+                        reconnecting: vm.isSafariReconnecting,
+                        notCapturing: vm.isSafariNotCapturing,
+                        level: vm.safariLevel
+                    ),
+                    gain: $vm.safariGain
+                )
+                sourceBox(
+                    label: "自分の声（マイク）",
+                    issue: micIssue,
+                    level: vm.micLevel,
+                    state: sourceState(
+                        waiting: false,
+                        reconnecting: vm.isMicReconnecting,
+                        notCapturing: vm.isMicNotCapturing,
+                        level: vm.micLevel
+                    ),
+                    gain: $vm.micGain
+                )
             }
-
-            switch phase {
-            case .preparing:
-                checklistSection(showOnlyFailures: false)
-                primaryButton(title: "● 録音開始", tint: .red, shortcut: true) {
-                    Task { await vm.toggleRecording() }
-                }
-                .disabled(vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running)
-                HStack {
-                    Spacer()
-                    Button("音声テスト開始") {
-                        Task { await vm.startMonitoring() }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isStartingRecording || vm.isStartingMonitoring)
-                }
-            case .ready:
-                metersSection
-                checklistSection(showOnlyFailures: true)
-                if showsSavedCard, let last = vm.lastRecordingOutput {
-                    savedFileCard(last)
-                }
-                primaryButton(title: showsSavedCard ? "● 新しく録音" : "● 録音開始", tint: .red, shortcut: true) {
-                    Task { await vm.toggleRecording() }
-                }
-                .disabled(vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running)
-                secondaryActionsRow
-            case .recording:
-                elapsedTimeView
-                metersSection
-                HStack(spacing: 16) {
-                    gainRow(title: "相手の声", value: $vm.safariGain)
-                    gainRow(title: "自分の声", value: $vm.micGain)
-                }
-                if let warning = silenceWarning {
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout)
-                        .foregroundColor(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                primaryButton(title: "■ 録音停止", tint: .red, shortcut: true) {
-                    Task { await vm.toggleRecording() }
-                }
-            case .finalizing:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("保存しています…")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 8)
-            }
-
-            if phase != .recording {
-                advancedSection
-            }
+            messageSlot
+                .frame(height: SlotHeight.message)
+            mainButton
+                .frame(height: SlotHeight.main)
+            secondaryRow
+                .frame(height: SlotHeight.secondary)
         }
         .padding(20)
         .frame(width: 520)
         .onAppear { vm.refreshPermissions() }
+        .sheet(isPresented: $vm.isShowingAdvancedSettings) {
+            AdvancedSettingsView(vm: vm)
+        }
     }
 
-    // MARK: - Header
+    // MARK: - ① Header
 
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -161,196 +139,196 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Primary button
+    // MARK: - ② Elapsed time
 
-    private func primaryButton(title: String, tint: Color?, shortcut: Bool, action: @escaping () -> Void) -> some View {
-        let button = Button(action: action) {
-            Text(title)
-                .font(.title3.bold())
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .tint(tint ?? .accentColor)
-        return Group {
-            if shortcut {
-                button.keyboardShortcut("r", modifiers: .command)
-            } else {
-                button
-            }
+    private var elapsedTimeView: some View {
+        let recording = phase == .recording
+        // 保存中は録音した長さを残す。録音していないときは薄い 0:00:00 にする
+        let text = (recording || phase == .finalizing) ? vm.formattedElapsedTimeHMS : "0:00:00"
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(recording ? Color.red : Color.clear)
+                .frame(width: 14, height: 14)
+            Text(text)
+                .font(.system(size: 40, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundColor(recording ? .primary : Color.secondary.opacity(0.35))
         }
     }
 
-    /// Secondary controls in the ready state: tone test (system-wide only) and stopping the audio test.
-    private var secondaryActionsRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                if vm.captureScope == .systemWide {
-                    Button("テスト音で確認") {
-                        Task { await vm.runToneTest() }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isStartingRecording || vm.toneTestState == .running)
-                }
-                Spacer()
-                Button("音声テスト停止") {
-                    Task { await vm.stopMonitoring() }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(vm.isStartingMonitoring || vm.toneTestState == .running)
-            }
-            if vm.captureScope == .systemWide {
-                toneTestStatus
-            }
-        }
-    }
+    // MARK: - ③ Sources
 
-    @ViewBuilder
-    private var toneTestStatus: some View {
-        switch vm.toneTestState {
-        case .idle:
-            EmptyView()
-        case .running:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("テスト音を再生中…")
-                    .font(.caption)
-            }
-        case .passed:
-            Label("テスト音を取得できました", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundColor(.green)
-        case .failed(let message):
-            Label(message, systemImage: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundColor(.red)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // MARK: - Checklist
-
-    private var showsSafariRow: Bool { vm.captureScope != .systemWide }
-
-    @ViewBuilder
-    private func checklistSection(showOnlyFailures: Bool) -> some View {
-        let rows = checklistRows.filter { !showOnlyFailures || !$0.ok }
-        if !rows.isEmpty {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(rows, id: \.title) { row in
-                        HStack(spacing: 8) {
-                            Image(systemName: row.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundColor(row.ok ? .green : .red)
-                            Text(row.title)
-                            Spacer()
-                            if !row.ok {
-                                Button(row.actionTitle, action: row.action)
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-                .padding(6)
-            }
-        }
-    }
-
-    private struct ChecklistRow {
-        let title: String
-        let ok: Bool
+    private struct SourceIssue {
+        let message: String
         let actionTitle: String
         let action: () -> Void
     }
 
-    private var checklistRows: [ChecklistRow] {
-        var rows = [
-            ChecklistRow(title: "マイクの権限", ok: micAuthorized, actionTitle: "設定を開く") {
-                vm.openMicrophoneSettings()
-            },
-            ChecklistRow(title: "画面収録の権限", ok: screenAuthorized, actionTitle: "設定を開く") {
+    private var safariIssue: SourceIssue? {
+        if !vm.screenAuthorized {
+            return SourceIssue(message: "画面収録の権限がありません", actionTitle: "設定を開く") {
                 vm.openScreenRecordingSettings()
-            },
-        ]
-        if showsSafariRow {
-            rows.append(ChecklistRow(title: "Safari の起動", ok: safariRunning, actionTitle: "Safari を開く") {
+            }
+        }
+        if vm.captureScope != .systemWide && !vm.safariRunning {
+            return SourceIssue(message: "Safari が起動していません", actionTitle: "Safari を開く") {
                 if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
                     NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
                 }
-            })
-        }
-        return rows
-    }
-
-    // MARK: - Meters
-
-    private var metersSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                meterRow(
-                    label: safariLabel,
-                    level: vm.safariLevel,
-                    state: sourceState(
-                        waiting: vm.isWaitingForSafari,
-                        reconnecting: vm.isSafariReconnecting,
-                        notCapturing: vm.isSafariNotCapturing,
-                        level: vm.safariLevel
-                    )
-                )
-                meterRow(
-                    label: "自分の声（マイク）",
-                    level: vm.micLevel,
-                    state: sourceState(
-                        waiting: false,
-                        reconnecting: vm.isMicReconnecting,
-                        notCapturing: vm.isMicNotCapturing,
-                        level: vm.micLevel
-                    )
-                )
             }
-            .padding(6)
+        }
+        return nil
+    }
+
+    private var micIssue: SourceIssue? {
+        guard !vm.micAuthorized else { return nil }
+        return SourceIssue(message: "マイクの権限がありません", actionTitle: "設定を開く") {
+            vm.openMicrophoneSettings()
         }
     }
 
-    private func sourceState(waiting: Bool, reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
-        if waiting { return ("Safari の起動を待っています", .secondary) }
-        if reconnecting { return ("再接続中", .orange) }
-        if notCapturing { return ("停止", .orange) }
-        if level < RecorderViewModel.silenceLevelThreshold { return ("無音", .secondary) }
-        return ("聞こえています", .green)
-    }
+    /// 準備前はメーターを出さず、使えるかどうかだけを出す。
+    private var showsMeter: Bool { phase == .ready || phase == .recording }
 
-    private func meterRow(label: String, level: Float, state: (text: String, color: Color)) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
+    private func sourceBox(
+        label: String,
+        issue: SourceIssue?,
+        level: Float,
+        state: (text: String, color: Color),
+        gain: Binding<Double>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(label)
                     .font(.subheadline.bold())
                 Spacer()
-                Text(state.text)
-                    .font(.caption)
-                    .foregroundColor(state.color)
+                if let issue = issue {
+                    Label(issue.message, systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                    Button(issue.actionTitle, action: issue.action)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Text(state.text)
+                        .font(.caption)
+                        .foregroundColor(state.color)
+                }
             }
-            LevelMeterView(level: level)
+            .frame(height: 22)
+            if showsMeter {
+                LevelMeterView(level: level)
+            } else {
+                Color.clear.frame(height: 10)
+            }
+            gainRow(value: gain)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: SlotHeight.source)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.secondary.opacity(0.25))
+        )
+    }
+
+    private func sourceState(waiting: Bool, reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
+        switch phase {
+        case .preparing:
+            return ("✓ 使えます", .green)
+        case .finalizing:
+            return ("停止", .secondary)
+        case .ready, .recording:
+            if waiting { return ("Safari の起動を待っています", .secondary) }
+            if reconnecting { return ("再接続中", .orange) }
+            if notCapturing { return ("停止", .orange) }
+            if level < RecorderViewModel.silenceLevelThreshold { return ("無音", .secondary) }
+            return ("聞こえています", .green)
         }
     }
 
-    // MARK: - Recording
-
-    private var elapsedTimeView: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Color.red)
-                .frame(width: 14, height: 14)
-            Text(vm.formattedElapsedTimeHMS)
-                .font(.system(size: 44, weight: .bold, design: .monospaced))
-                .monospacedDigit()
+    private func gainRow(value: Binding<Double>) -> some View {
+        HStack {
+            Text("音量")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Slider(value: value, in: 0...2, step: 0.05)
+                .controlSize(.small)
+            Text("\(Int(value.wrappedValue * 100))%")
+                .font(.caption.monospacedDigit())
+                .frame(width: 42, alignment: .trailing)
         }
-        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    // MARK: - ④ Message
+
+    private enum MessageKind { case error, warning, success, progress, info }
+
+    private struct MessageButton {
+        let title: String
+        let action: () -> Void
+    }
+
+    private struct Message {
+        let kind: MessageKind
+        let text: String
+        var buttons: [MessageButton] = []
+    }
+
+    /// お知らせ欄に出すのは 1 件だけ。優先順はエラー → 録音中の警告 → テスト音 → 保存完了 → 案内。
+    private var currentMessage: Message {
+        if let error = vm.errorMessage {
+            return Message(kind: .error, text: error, buttons: errorButtons(for: error))
+        }
+        if phase == .recording, let warning = silenceWarning {
+            return Message(kind: .warning, text: warning)
+        }
+        if phase == .ready, vm.captureScope == .systemWide {
+            switch vm.toneTestState {
+            case .idle:
+                break
+            case .running:
+                return Message(kind: .progress, text: "テスト音を再生中…")
+            case .passed:
+                return Message(kind: .success, text: "テスト音を取得できました")
+            case .failed(let message):
+                return Message(kind: .error, text: message)
+            }
+        }
+        if phase == .ready, let last = vm.lastRecordingOutput {
+            var text = "保存しました: \(last.mixedURL.lastPathComponent)"
+            if let s = last.safariURL, let m = last.micURL {
+                text += "（個別: \(s.lastPathComponent), \(m.lastPathComponent)）"
+            }
+            return Message(kind: .success, text: text, buttons: [
+                MessageButton(title: "再生") { vm.revealOrOpenLastRecording() },
+                MessageButton(title: "Finder で表示") { vm.revealLastRecording() },
+            ])
+        }
+        switch phase {
+        case .preparing:
+            return Message(kind: .info, text: "録音を始めると、ここに状況を表示します")
+        case .ready:
+            return Message(kind: .info, text: "相手と自分の声が「聞こえています」になれば録音できます")
+        case .recording:
+            return Message(kind: .info, text: "取得が止まったり無音が続いたりすると、ここに表示します")
+        case .finalizing:
+            return Message(kind: .progress, text: "保存が終わるとファイル名を表示します")
+        }
+    }
+
+    private func errorButtons(for message: String) -> [MessageButton] {
+        let mentionsPermission = message.contains("権限") || message.contains("許可")
+        let showScreen = !vm.screenAuthorized
+            || (mentionsPermission && (message.contains("画面収録") || message.contains("Safari") || message.contains("システム")))
+        let showMic = !vm.micAuthorized || (mentionsPermission && message.contains("マイク"))
+        var buttons: [MessageButton] = []
+        if showScreen {
+            buttons.append(MessageButton(title: "画面収録の設定") { vm.openScreenRecordingSettings() })
+        }
+        if showMic {
+            buttons.append(MessageButton(title: "マイクの設定") { vm.openMicrophoneSettings() })
+        }
+        return buttons
     }
 
     private var silenceWarning: String? {
@@ -370,125 +348,162 @@ struct ContentView: View {
         return problems.isEmpty ? nil : problems.joined(separator: " / ")
     }
 
-    // MARK: - Saved
+    private var messageSlot: some View {
+        let message = currentMessage
+        let color: Color
+        let icon: String?
+        switch message.kind {
+        case .error: color = .red; icon = "xmark.circle.fill"
+        case .warning: color = .orange; icon = "exclamationmark.triangle.fill"
+        case .success: color = .green; icon = "checkmark.circle.fill"
+        case .progress: color = .secondary; icon = nil
+        case .info: color = .secondary; icon = nil
+        }
+        let filled = message.kind != .info && message.kind != .progress
+        return HStack(spacing: 8) {
+            if message.kind == .progress {
+                ProgressView()
+                    .controlSize(.small)
+            } else if let icon = icon {
+                Image(systemName: icon)
+                    .foregroundColor(color)
+            }
+            Text(message.text)
+                .font(.caption)
+                .foregroundColor(filled ? color : .secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .help(message.text)
+            Spacer(minLength: 0)
+            ForEach(message.buttons.indices, id: \.self) { i in
+                Button(message.buttons[i].title, action: message.buttons[i].action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(filled ? color.opacity(0.1) : Color.clear)
+        )
+    }
 
-    private func savedFileCard(_ output: RecordingOutput) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("保存しました: \(output.mixedURL.lastPathComponent)", systemImage: "checkmark.circle.fill")
-                .font(.callout.bold())
-                .foregroundColor(.green)
-            if let s = output.safariURL, let m = output.micURL {
-                Text("個別: \(s.lastPathComponent), \(m.lastPathComponent)")
+    // MARK: - ⑤ Main button
+
+    private var mainButton: some View {
+        let title: String
+        switch phase {
+        case .preparing: title = "● 録音開始"
+        case .ready: title = vm.lastRecordingOutput != nil ? "● 新しく録音" : "● 録音開始"
+        case .recording: title = "■ 録音停止"
+        case .finalizing: title = "保存しています…"
+        }
+        let disabled: Bool
+        switch phase {
+        case .preparing, .ready:
+            disabled = vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running
+        case .recording:
+            disabled = false
+        case .finalizing:
+            disabled = true
+        }
+        return Button {
+            Task { await vm.toggleRecording() }
+        } label: {
+            Text(title)
+                .font(.title3.bold())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .tint(.red)
+        .keyboardShortcut("r", modifiers: .command)
+        .disabled(disabled)
+    }
+
+    // MARK: - ⑥ Secondary buttons
+
+    private var secondaryRow: some View {
+        let busy = phase == .recording || phase == .finalizing
+        return HStack(spacing: 10) {
+            if vm.isMonitoring {
+                Button("音声テスト停止") {
+                    Task { await vm.stopMonitoring() }
+                }
+                .disabled(busy || vm.isStartingMonitoring || vm.toneTestState == .running)
+            } else {
+                Button("音声テスト開始") {
+                    Task { await vm.startMonitoring() }
+                }
+                .disabled(busy || vm.isStartingRecording || vm.isStartingMonitoring)
+            }
+            if phase == .ready && vm.captureScope == .systemWide {
+                Button("テスト音で確認") {
+                    Task { await vm.runToneTest() }
+                }
+                .disabled(vm.isStartingRecording || vm.toneTestState == .running)
+            }
+            Spacer()
+            Button("詳細設定…") {
+                vm.isShowingAdvancedSettings = true
+            }
+            .disabled(busy)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+}
+
+/// 詳細設定。画面の中で開閉すると高さが変わるので、シートで開く。
+struct AdvancedSettingsView: View {
+    @ObservedObject var vm: RecorderViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("詳細設定")
+                .font(.headline)
+
+            Picker("取得範囲", selection: $vm.captureScope) {
+                ForEach(SafariCaptureScope.allCases) { scope in
+                    Text(scope.rawValue).tag(scope)
+                }
+            }
+            .pickerStyle(.menu)
+            // Changing scope mid-test would restart the capture under a running test.
+            .disabled(vm.toneTestState == .running)
+
+            HStack {
+                Text("保存先:")
                     .font(.caption)
                     .foregroundColor(.secondary)
-            }
-            HStack(spacing: 10) {
-                Button("再生") {
-                    vm.revealOrOpenLastRecording()
+                Text(vm.saveDirectory.path)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("変更...") {
+                    vm.chooseSaveDirectory()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Button("Finder で表示") {
-                    vm.revealLastRecording()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.green.opacity(0.1))
-        .cornerRadius(8)
-    }
-
-    // MARK: - Error
-
-    private func errorBanner(_ message: String) -> some View {
-        let mentionsPermission = message.contains("権限") || message.contains("許可")
-        let showScreen = !screenAuthorized
-            || (mentionsPermission && (message.contains("画面収録") || message.contains("Safari") || message.contains("システム")))
-        let showMic = !micAuthorized || (mentionsPermission && message.contains("マイク"))
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(message)
-                .font(.caption)
-                .foregroundColor(.red)
-                .fixedSize(horizontal: false, vertical: true)
-            if showScreen || showMic {
-                HStack(spacing: 10) {
-                    if showScreen {
-                        Button("画面収録の設定を開く") {
-                            vm.openScreenRecordingSettings()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    if showMic {
-                        Button("マイクの設定を開く") {
-                            vm.openMicrophoneSettings()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
+                Button("開く") {
+                    vm.openSaveDirectory()
                 }
             }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.08))
-        .cornerRadius(8)
-    }
 
-    // MARK: - Advanced settings
+            Toggle("個別ファイル（Safari / マイク）も同時に保存する", isOn: $vm.saveSeparateTracks)
+                .font(.subheadline)
 
-    private var advancedSection: some View {
-        DisclosureGroup("詳細設定") {
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("取得範囲", selection: $vm.captureScope) {
-                    ForEach(SafariCaptureScope.allCases) { scope in
-                        Text(scope.rawValue).tag(scope)
-                    }
+            HStack {
+                Spacer()
+                Button("閉じる") {
+                    vm.isShowingAdvancedSettings = false
                 }
-                .pickerStyle(.menu)
-                // Changing scope mid-test would restart the capture under a running test.
-                .disabled(vm.toneTestState == .running)
-
-                gainRow(title: "相手の声の音量", value: $vm.safariGain)
-                gainRow(title: "自分の声の音量", value: $vm.micGain)
-
-                HStack {
-                    Text("保存先:")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text(vm.saveDirectory.path)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button("変更...") {
-                        vm.chooseSaveDirectory()
-                    }
-                    Button("開く") {
-                        vm.openSaveDirectory()
-                    }
-                }
-
-                Toggle("個別ファイル（Safari / マイク）も同時に保存する", isOn: $vm.saveSeparateTracks)
-                    .font(.subheadline)
+                .keyboardShortcut(.defaultAction)
             }
-            .padding(.top, 8)
         }
-    }
-
-    private func gainRow(title: String, value: Binding<Double>) -> some View {
-        HStack {
-            Text(title)
-                .font(.caption)
-                .frame(width: 96, alignment: .leading)
-            Slider(value: value, in: 0...2, step: 0.05)
-            Text("\(Int(value.wrappedValue * 100))%")
-                .font(.caption.monospacedDigit())
-                .frame(width: 42, alignment: .trailing)
-        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 
