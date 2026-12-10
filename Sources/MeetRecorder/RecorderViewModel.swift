@@ -38,7 +38,8 @@ final class RecorderViewModel: ObservableObject {
     /// True while the Safari / system-wide stream is running (not waiting, reconnecting or failed).
     @Published private(set) var isSafariCapturing = false
     @Published var toneTestState: ToneTestState = .idle
-    @Published var saveSeparateTracks: Bool = false
+    /// 文字起こしで話者（自分 / 相手）を分けられるよう、個別ファイルも既定で保存する
+    @Published var saveSeparateTracks: Bool = true
     @Published var safariGain: Double = 1.0 {
         didSet { mixer.updateGains(safari: Float(safariGain), mic: Float(micGain)) }
     }

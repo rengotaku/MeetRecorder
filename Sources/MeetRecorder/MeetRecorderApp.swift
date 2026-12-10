@@ -466,7 +466,7 @@ struct AdvancedSettingsView: View {
                 }
             }
 
-            Toggle("個別ファイル（Safari / マイク）も同時に保存する", isOn: $vm.saveSeparateTracks)
+            Toggle("個別ファイル（相手の声 / 自分の声）も同時に保存する", isOn: $vm.saveSeparateTracks)
                 .font(.subheadline)
 
             HStack {
