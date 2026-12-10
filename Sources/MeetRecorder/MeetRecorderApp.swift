@@ -42,7 +42,8 @@ struct MeetRecorderApp: App {
     var body: some Scene {
         WindowGroup("MeetRecorder") {
             ContentView(vm: appDelegate.viewModel)
-                .frame(minWidth: 500, minHeight: 500)
+                // 上揃えにして、詳細設定の開閉で上の要素が上下に動かないようにする
+                .frame(minWidth: 500, minHeight: 500, alignment: .top)
         }
         .windowResizability(.contentSize)
     }
