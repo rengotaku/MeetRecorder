@@ -13,7 +13,6 @@ struct ReconnectPolicyTests {
     }
 
     @Test func transientErrorsAreRetried() {
-        #expect(ReconnectPolicy.isRetryable(SafariAudioCapture.CaptureError.safariNotRunning))
         #expect(ReconnectPolicy.isRetryable(SafariAudioCapture.CaptureError.noDisplay))
         #expect(ReconnectPolicy.isRetryable(MicAudioCapture.MicError.noMicrophone))
         #expect(ReconnectPolicy.isRetryable(NSError(domain: "SCStreamErrorDomain", code: -3805)))

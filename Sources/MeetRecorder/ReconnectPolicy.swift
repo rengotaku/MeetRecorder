@@ -17,7 +17,7 @@ enum ReconnectPolicy {
     ]
 
     /// Permission errors and user-initiated stops do not clear up by retrying (screen recording needs an
-    /// app restart), so they stop the retry loop. Everything else (device switching, Safari not yet listed,
+    /// app restart), so they stop the retry loop. Everything else (device switching, a missing display,
     /// a dropped stream) is retried.
     static func isRetryable(_ error: Error) -> Bool {
         if case SafariAudioCapture.CaptureError.permissionDenied = error { return false }

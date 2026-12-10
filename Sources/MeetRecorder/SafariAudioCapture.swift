@@ -3,14 +3,7 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
-enum SafariCaptureScope: String, CaseIterable, Identifiable {
-    case safariOnly = "Safariのみ"
-    case systemWide = "システム全体（Safariで拾えない場合）"
-
-    var id: String { rawValue }
-}
-
-/// Captures Safari (or system-wide) audio on macOS 13+ via ScreenCaptureKit.
+/// Captures system-wide audio (the other side of the call) on macOS 13+ via ScreenCaptureKit.
 final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let streamLock = NSLock()
     private var _stream: SCStream?
@@ -63,7 +56,7 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// Throws `CancellationError` when a newer `start` or a `stop` happened while this one was starting.
-    func start(scope: SafariCaptureScope) async throws {
+    func start() async throws {
         let myGeneration = beginGeneration()
         await stopStream()
         ringBuffer.reset()
@@ -79,16 +72,7 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw CaptureError.noDisplay
         }
 
-        let filter: SCContentFilter
-        switch scope {
-        case .safariOnly:
-            guard let safariApp = content.applications.first(where: { $0.bundleIdentifier == "com.apple.Safari" }) else {
-                throw CaptureError.safariNotRunning
-            }
-            filter = SCContentFilter(display: display, including: [safariApp], exceptingWindows: [])
-        case .systemWide:
-            filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
-        }
+        let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
 
         let config = SCStreamConfiguration()
         // Minimal video footprint since we only need audio
@@ -112,8 +96,7 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw CancellationError()
         }
 
-        let targetLabel = scope == .safariOnly ? "Safari（Google Meet）" : "システム全体"
-        onStatusChange?("\(targetLabel) の音声を監視中")
+        onStatusChange?("システム全体 の音声を監視中")
     }
 
     func stop() async {
@@ -126,7 +109,7 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         do {
             try await existing.stopCapture()
         } catch {
-            // Stream may already be stopped if Safari exited
+            // Stream may already be stopped by the system
         }
     }
 
@@ -162,7 +145,6 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     enum CaptureError: LocalizedError {
         case permissionDenied(String)
         case noDisplay
-        case safariNotRunning
 
         var errorDescription: String? {
             switch self {
@@ -170,8 +152,6 @@ final class SafariAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 return msg
             case .noDisplay:
                 return "ディスプレイが見つかりませんでした。"
-            case .safariNotRunning:
-                return "Safari が起動していません。Safari で Google Meet を開いてから再試行してください。"
             }
         }
     }

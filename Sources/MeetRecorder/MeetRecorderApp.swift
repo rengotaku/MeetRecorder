@@ -75,9 +75,8 @@ struct ContentView: View {
         return .preparing
     }
 
-    private var safariLabel: String {
-        vm.captureScope == .systemWide ? "相手の声（システム）" : "相手の声（Safari）"
-    }
+    /// 相手の声は、パソコンから出る音（システム全体）として取得する。
+    private let safariLabel = "相手の声（システム全体）"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -92,7 +91,6 @@ struct ContentView: View {
                     issue: safariIssue,
                     level: vm.safariLevel,
                     state: sourceState(
-                        waiting: vm.isWaitingForSafari,
                         reconnecting: vm.isSafariReconnecting,
                         notCapturing: vm.isSafariNotCapturing,
                         level: vm.safariLevel
@@ -104,7 +102,6 @@ struct ContentView: View {
                     issue: micIssue,
                     level: vm.micLevel,
                     state: sourceState(
-                        waiting: false,
                         reconnecting: vm.isMicReconnecting,
                         notCapturing: vm.isMicNotCapturing,
                         level: vm.micLevel
@@ -133,7 +130,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("MeetRecorder")
                 .font(.title2.bold())
-            Text("Safari（Google Meet）の音声 + マイク音声を録音")
+            Text("パソコンから出る音（Google Meet など）+ マイクの声を録音")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }
@@ -168,13 +165,6 @@ struct ContentView: View {
         if !vm.screenAuthorized {
             return SourceIssue(message: "画面収録の権限がありません", actionTitle: "設定を開く") {
                 vm.openScreenRecordingSettings()
-            }
-        }
-        if vm.captureScope != .systemWide && !vm.safariRunning {
-            return SourceIssue(message: "Safari が起動していません", actionTitle: "Safari を開く") {
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
-                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-                }
             }
         }
         return nil
@@ -231,14 +221,13 @@ struct ContentView: View {
         )
     }
 
-    private func sourceState(waiting: Bool, reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
+    private func sourceState(reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
         switch phase {
         case .preparing:
             return ("✓ 使えます", .green)
         case .finalizing:
             return ("停止", .secondary)
         case .ready, .recording:
-            if waiting { return ("Safari の起動を待っています", .secondary) }
             if reconnecting { return ("再接続中", .orange) }
             if notCapturing { return ("停止", .orange) }
             if level < RecorderViewModel.silenceLevelThreshold { return ("無音", .secondary) }
@@ -282,7 +271,7 @@ struct ContentView: View {
         if phase == .recording, let warning = silenceWarning {
             return Message(kind: .warning, text: warning)
         }
-        if phase == .ready, vm.captureScope == .systemWide {
+        if phase == .ready {
             switch vm.toneTestState {
             case .idle:
                 break
@@ -335,8 +324,7 @@ struct ContentView: View {
         let limit = RecorderViewModel.silenceWarningSeconds
         var problems: [String] = []
         if vm.isSafariNotCapturing {
-            let reason = vm.isWaitingForSafari ? "Safari の起動待ち" : "再接続中・停止"
-            problems.append("\(safariLabel)が取得できていません（\(reason)）")
+            problems.append("\(safariLabel)が取得できていません（再接続中・停止）")
         } else if vm.safariSilentSeconds >= limit {
             problems.append("\(safariLabel)が \(Int(vm.safariSilentSeconds)) 秒間無音です")
         }
@@ -439,7 +427,7 @@ struct ContentView: View {
                 }
                 .disabled(busy || vm.isStartingRecording || vm.isStartingMonitoring)
             }
-            if phase == .ready && vm.captureScope == .systemWide {
+            if phase == .ready {
                 Button("テスト音で確認") {
                     Task { await vm.runToneTest() }
                 }
@@ -464,15 +452,6 @@ struct AdvancedSettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("詳細設定")
                 .font(.headline)
-
-            Picker("取得範囲", selection: $vm.captureScope) {
-                ForEach(SafariCaptureScope.allCases) { scope in
-                    Text(scope.rawValue).tag(scope)
-                }
-            }
-            .pickerStyle(.menu)
-            // Changing scope mid-test would restart the capture under a running test.
-            .disabled(vm.toneTestState == .running)
 
             HStack {
                 Text("保存先:")

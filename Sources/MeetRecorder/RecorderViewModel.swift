@@ -23,7 +23,6 @@ final class RecorderViewModel: ObservableObject {
     /// Pre-flight checklist state, refreshed when the app becomes active and every 2 s while idle.
     @Published private(set) var micAuthorized = false
     @Published private(set) var screenAuthorized = false
-    @Published private(set) var safariRunning = false
 
     @Published var isMonitoring = false
     @Published var isRecording = false
@@ -34,14 +33,6 @@ final class RecorderViewModel: ObservableObject {
     @Published private(set) var safariSilentSeconds: Double = 0
     @Published private(set) var micSilentSeconds: Double = 0
 
-    @Published var captureScope: SafariCaptureScope = .safariOnly {
-        didSet {
-            toneTestState = .idle
-            if isMonitoring, captureScope != oldValue {
-                scheduleSafariReconnect()
-            }
-        }
-    }
     /// True while the Safari / system-wide stream is running (not waiting, reconnecting or failed).
     @Published private(set) var isSafariCapturing = false
     @Published var toneTestState: ToneTestState = .idle
@@ -126,10 +117,8 @@ final class RecorderViewModel: ObservableObject {
     func refreshPermissions() {
         let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let screen = CGPreflightScreenCaptureAccess()
-        let safari = Self.isSafariRunning
         if mic != micAuthorized { micAuthorized = mic }
         if screen != screenAuthorized { screenAuthorized = screen }
-        if safari != safariRunning { safariRunning = safari }
     }
 
     func startMonitoring() async {
@@ -152,21 +141,17 @@ final class RecorderViewModel: ObservableObject {
         }
 
         // First attempt inline so the result is known when this returns; retries continue in the background.
-        if captureScope == .safariOnly, !Self.isSafariRunning {
-            scheduleSafariReconnect()
-        } else {
-            do {
-                try await safariCapture.start(scope: captureScope)
-                isSafariCapturing = true
-            } catch is CancellationError {
-                // Superseded by a newer start (e.g. scope changed); that one reports its own result.
-            } catch {
-                if ReconnectPolicy.isRetryable(error) {
-                    scheduleSafariReconnect()
-                } else {
-                    safariStatus = "エラー"
-                    errors.append(error.localizedDescription)
-                }
+        do {
+            try await safariCapture.start()
+            isSafariCapturing = true
+        } catch is CancellationError {
+            // Superseded by a newer start or a stop; that one reports its own result.
+        } catch {
+            if ReconnectPolicy.isRetryable(error) {
+                scheduleSafariReconnect()
+            } else {
+                safariStatus = "エラー"
+                errors.append(error.localizedDescription)
             }
         }
 
@@ -231,26 +216,13 @@ final class RecorderViewModel: ObservableObject {
         }
     }
 
-    private static var isSafariRunning: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").isEmpty
-    }
-
-    /// Starts the Safari / system-wide capture and keeps retrying until it runs: waits for Safari to
-    /// launch in Safari-only mode, and backs off up to 5 s between failed attempts.
+    /// Starts the system-wide capture and keeps retrying until it runs, backing off up to 5 s between failed attempts.
     private func reconnectSafariCapture() async {
         var failures = 0
         var reportedMessage: String?
         while isMonitoring, !Task.isCancelled {
-            if captureScope == .safariOnly, !Self.isSafariRunning {
-                // Stop a previous (e.g. system-wide) stream first so its audio is not recorded while waiting.
-                await safariCapture.stop()
-                isSafariCapturing = false
-                safariStatus = "Safari の起動を待っています"
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                continue
-            }
             do {
-                try await safariCapture.start(scope: captureScope)
+                try await safariCapture.start()
                 if !isMonitoring {
                     // Monitoring was stopped while the stream was starting.
                     await safariCapture.stop()
@@ -271,7 +243,7 @@ final class RecorderViewModel: ObservableObject {
                 failures += 1
                 safariStatus = "再接続中（\(failures) 回目）"
                 if failures == ReconnectPolicy.failuresBeforeReporting {
-                    reportedMessage = "Safari（システム）音声に再接続できていません（再試行を続けます）: \(error.localizedDescription)"
+                    reportedMessage = "システム全体の音声に再接続できていません（再試行を続けます）: \(error.localizedDescription)"
                     errorMessage = reportedMessage
                 }
             }
@@ -283,9 +255,8 @@ final class RecorderViewModel: ObservableObject {
     private static let toneTestTimeout: Double = 5
 
     /// Plays a 1 kHz tone with afplay and checks that the system-wide capture picks it up.
-    /// Only for `.systemWide`: Safari-only capture never hears a tone played by another app.
     func runToneTest() async {
-        guard captureScope == .systemWide, !isRecording, !isStartingRecording, toneTestState != .running else { return }
+        guard !isRecording, !isStartingRecording, toneTestState != .running else { return }
         toneTestState = .running
         if !isMonitoring {
             await startMonitoring()
@@ -466,7 +437,6 @@ final class RecorderViewModel: ObservableObject {
 
     var isSafariReconnecting: Bool { isMonitoring && safariStatus.contains("再接続") }
     var isMicReconnecting: Bool { isMonitoring && micStatus.contains("再接続") }
-    var isWaitingForSafari: Bool { isMonitoring && safariStatus == "Safari の起動を待っています" }
 
     var formattedElapsedTimeHMS: String {
         let h = elapsedSeconds / 3600
