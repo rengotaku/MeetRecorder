@@ -25,6 +25,8 @@ final class RecorderViewModel: ObservableObject {
     @Published private(set) var screenAuthorized = false
 
     @Published var isMonitoring = false
+    /// 画面上の「音声テスト」中か。録音のために取得しているときは false にして、録音とテストを分ける。
+    @Published private(set) var isTesting = false
     @Published var isRecording = false
     /// True while CAF files are being encoded to M4A after recording stops.
     @Published var isFinalizing = false
@@ -254,10 +256,28 @@ final class RecorderViewModel: ObservableObject {
     /// Seconds to wait for the tone after starting playback (tone length + capture latency).
     private static let toneTestTimeout: Double = 5
 
+    /// 音声テストを始める。録音中・保存中は始めない。
+    func startTest() async {
+        guard !isRecording, !isFinalizing, !isStartingRecording else { return }
+        isTesting = true
+        if !isMonitoring {
+            await startMonitoring()
+        }
+    }
+
+    /// 音声テストを止め、取得も止める。
+    func stopTest() async {
+        guard isTesting, !isRecording, !isStartingRecording else { return }
+        isTesting = false
+        await stopMonitoring()
+    }
+
     /// Plays a 1 kHz tone with afplay and checks that the system-wide capture picks it up.
+    /// 止まっていれば音声テストを始めてから鳴らす。
     func runToneTest() async {
-        guard !isRecording, !isStartingRecording, toneTestState != .running else { return }
+        guard !isRecording, !isFinalizing, !isStartingRecording, toneTestState != .running else { return }
         toneTestState = .running
+        isTesting = true
         if !isMonitoring {
             await startMonitoring()
         }
@@ -333,12 +353,15 @@ final class RecorderViewModel: ObservableObject {
         isStartingRecording = true
         defer { isStartingRecording = false }
         errorMessage = nil
-        if !isMonitoring {
+        // 録音のために取得を始めたときは、録音を始められなかったら取得も止める
+        let startedCaptureForRecording = !isMonitoring
+        if startedCaptureForRecording {
             await startMonitoring()
         }
         // The tone test may have started while monitoring was starting; never record its tone.
         guard toneTestState != .running else {
             errorMessage = "テスト音の確認中は録音を開始できません。"
+            if startedCaptureForRecording && !isTesting { await stopMonitoring() }
             return
         }
 
@@ -349,11 +372,14 @@ final class RecorderViewModel: ObservableObject {
             recordingStartDate = Date()
             elapsedSeconds = 0
             isRecording = true
+            // テスト中に録音を始めたら、取得はそのまま録音に引き継ぎ、画面上のテストは終える
+            isTesting = false
             // 前回のテスト音の結果は、録音後の保存完了の表示より古いので消す
             toneTestState = .idle
             startUITimer()
         } catch {
             errorMessage = "録音開始に失敗しました: \(error.localizedDescription)"
+            if startedCaptureForRecording && !isTesting { await stopMonitoring() }
         }
     }
 
@@ -361,10 +387,14 @@ final class RecorderViewModel: ObservableObject {
         let recorded = mixer.stopRecording()
         isRecording = false
         recordingStartDate = nil
+        if let recorded {
+            lastRecordingOutput = recorded
+            // 取得を止めている間も「保存中」と出すため、先に立てる
+            isFinalizing = true
+        }
+        // 録音を止めたら取得も止める（テストには戻らない）。録音ファイルは閉じ終えているので保存に影響しない
+        await stopMonitoring()
         guard let recorded else { return }
-
-        lastRecordingOutput = recorded
-        isFinalizing = true
         let task = Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
                 RecordingFinalizer.finalize(recorded)

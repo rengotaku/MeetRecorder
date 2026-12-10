@@ -70,7 +70,7 @@ struct ContentView: View {
     private var phase: ScreenPhase {
         if vm.isFinalizing { return .finalizing }
         if vm.isRecording { return .recording }
-        if vm.isMonitoring { return .ready }
+        if vm.isTesting { return .ready }
         return .preparing
     }
 
@@ -86,6 +86,7 @@ struct ContentView: View {
                 sourceBox(
                     label: safariLabel,
                     issue: safariIssue,
+                    hasToneButton: true,
                     level: vm.safariLevel,
                     state: sourceState(
                         reconnecting: vm.isSafariReconnecting,
@@ -97,6 +98,7 @@ struct ContentView: View {
                 sourceBox(
                     label: "自分の声（マイク）",
                     issue: micIssue,
+                    hasToneButton: false,
                     level: vm.micLevel,
                     state: sourceState(
                         reconnecting: vm.isMicReconnecting,
@@ -168,6 +170,7 @@ struct ContentView: View {
     private func sourceBox(
         label: String,
         issue: SourceIssue?,
+        hasToneButton: Bool,
         level: Float,
         state: (text: String, color: Color),
         gain: Binding<Double>
@@ -189,6 +192,8 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(state.color)
                 }
+                // 自分の声の区画にも同じ幅の見えないボタンを置き、状態の文字の右端を相手の声とそろえる
+                toneIconButton(visible: hasToneButton && issue == nil && toneAvailable)
             }
             .frame(height: 22)
             if showsMeter {
@@ -204,6 +209,25 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.secondary.opacity(0.25))
         )
+    }
+
+    /// テスト音は待機・テスト中だけ。録音中に鳴らすと録音に入るので出さない。
+    private var toneAvailable: Bool { phase == .preparing || phase == .ready }
+
+    private func toneIconButton(visible: Bool) -> some View {
+        let tip = "テスト音（ピー音）を鳴らして、相手の声として拾えるか確かめる"
+        return Button {
+            Task { await vm.runToneTest() }
+        } label: {
+            Image(systemName: "speaker.wave.2")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(tip)
+        .accessibilityLabel(tip)
+        .disabled(!visible || vm.isStartingRecording || vm.isStartingMonitoring || vm.toneTestState == .running)
+        .opacity(visible ? 1 : 0)
+        .accessibilityHidden(!visible)
     }
 
     private func sourceState(reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
@@ -268,7 +292,7 @@ struct ContentView: View {
                 return Message(kind: .error, text: message)
             }
         }
-        if phase == .ready, let last = vm.lastRecordingOutput {
+        if phase == .ready || phase == .preparing, let last = vm.lastRecordingOutput {
             var text = "保存しました: \(last.mixedURL.lastPathComponent)"
             if let s = last.safariURL, let m = last.micURL {
                 text += "（個別: \(s.lastPathComponent), \(m.lastPathComponent)）"
@@ -367,8 +391,7 @@ struct ContentView: View {
     private var mainButton: some View {
         let title: String
         switch phase {
-        case .preparing: title = "● 録音開始"
-        case .ready: title = vm.lastRecordingOutput != nil ? "● 新しく録音" : "● 録音開始"
+        case .preparing, .ready: title = vm.lastRecordingOutput != nil ? "● 新しく録音" : "● 録音開始"
         case .recording: title = "■ 録音停止"
         case .finalizing: title = "保存しています…"
         }
@@ -401,22 +424,16 @@ struct ContentView: View {
     private var secondaryRow: some View {
         let busy = phase == .recording || phase == .finalizing
         return HStack(spacing: 10) {
-            if vm.isMonitoring {
+            if vm.isTesting {
                 Button("音声テスト停止") {
-                    Task { await vm.stopMonitoring() }
+                    Task { await vm.stopTest() }
                 }
                 .disabled(busy || vm.isStartingMonitoring || vm.toneTestState == .running)
             } else {
                 Button("音声テスト開始") {
-                    Task { await vm.startMonitoring() }
+                    Task { await vm.startTest() }
                 }
                 .disabled(busy || vm.isStartingRecording || vm.isStartingMonitoring)
-            }
-            if phase == .ready {
-                Button("テスト音で確認") {
-                    Task { await vm.runToneTest() }
-                }
-                .disabled(vm.isStartingRecording || vm.toneTestState == .running)
             }
             Spacer()
             Button("詳細設定…") {
