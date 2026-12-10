@@ -273,17 +273,26 @@ final class RecorderViewModel: ObservableObject {
     }
 
     /// Plays a 1 kHz tone with afplay and checks that the system-wide capture picks it up.
-    /// 止まっていれば音声テストを始めてから鳴らす。
+    /// 待機中に押されたときは、鳴らす間だけ取得して終わったら止める（画面上の音声テストは始めない）。
     func runToneTest() async {
         guard !isRecording, !isFinalizing, !isStartingRecording, toneTestState != .running else { return }
         toneTestState = .running
-        isTesting = true
-        if !isMonitoring {
+        let startedCaptureForTone = !isMonitoring
+        if startedCaptureForTone {
             await startMonitoring()
         }
+        let result = await playAndDetectTone()
+        // 鳴らしている間にユーザーが音声テストを始めていたら、取得は止めない。
+        // 結果を出す前に止める（先に出すと録音を始められ、その録音の取得を止めてしまうため）。
+        if startedCaptureForTone && !isTesting && !isRecording && !isStartingRecording {
+            await stopMonitoring()
+        }
+        toneTestState = result
+    }
+
+    private func playAndDetectTone() async -> ToneTestState {
         guard isMonitoring, isSafariCapturing else {
-            toneTestState = .failed("システム全体の音声を取得できていません。上の状態表示とエラーを確認してください。")
-            return
+            return .failed("システム全体の音声を取得できていません。上の状態表示とエラーを確認してください。")
         }
 
         let detector = ToneDetector()
@@ -294,8 +303,7 @@ final class RecorderViewModel: ObservableObject {
         do {
             process = try TestTonePlayer.play()
         } catch {
-            toneTestState = .failed("テスト音を再生できませんでした: \(error.localizedDescription)")
-            return
+            return .failed("テスト音を再生できませんでした: \(error.localizedDescription)")
         }
         defer {
             if process.isRunning { process.terminate() }
@@ -304,12 +312,11 @@ final class RecorderViewModel: ObservableObject {
         let deadline = Date().addingTimeInterval(Self.toneTestTimeout)
         while Date() < deadline {
             if detector.isDetected {
-                toneTestState = .passed
-                return
+                return .passed
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        toneTestState = .failed("テスト音を検出できませんでした。出力デバイスと音量、画面収録の権限を確認してください。")
+        return .failed("テスト音を検出できませんでした。出力デバイスと音量、画面収録の権限を確認してください。")
     }
 
     func stopMonitoring() async {

@@ -280,7 +280,7 @@ struct ContentView: View {
         if phase == .recording, let warning = silenceWarning {
             return Message(kind: .warning, text: warning)
         }
-        if phase == .ready {
+        if phase == .ready || phase == .preparing {
             switch vm.toneTestState {
             case .idle:
                 break
