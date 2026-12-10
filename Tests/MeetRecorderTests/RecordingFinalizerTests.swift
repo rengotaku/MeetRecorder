@@ -39,7 +39,7 @@ struct RecordingFinalizerTests {
         let caf = dir.appendingPathComponent("meet_test_mixed.caf")
         try writeCAF(to: caf, frames: 48_000 * 2)
 
-        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: caf, safariURL: nil, micURL: nil))
+        let result = RecordingFinalizer.finalize(RecordingOutput(folderURL: dir, mixedURL: caf, safariURL: nil, micURL: nil))
 
         #expect(result.failures.isEmpty)
         #expect(result.output.mixedURL.pathExtension == "m4a")
@@ -55,7 +55,7 @@ struct RecordingFinalizerTests {
         let broken = dir.appendingPathComponent("meet_test_mixed.caf")
         try Data("not audio".utf8).write(to: broken)
 
-        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: broken, safariURL: nil, micURL: nil))
+        let result = RecordingFinalizer.finalize(RecordingOutput(folderURL: dir, mixedURL: broken, safariURL: nil, micURL: nil))
 
         #expect(result.failures.count == 1)
         #expect(result.output.mixedURL == broken)
@@ -72,7 +72,7 @@ struct RecordingFinalizerTests {
         try earlier.write(to: existing)
         try writeCAF(to: caf, frames: 48_000)
 
-        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: caf, safariURL: nil, micURL: nil))
+        let result = RecordingFinalizer.finalize(RecordingOutput(folderURL: dir, mixedURL: caf, safariURL: nil, micURL: nil))
 
         #expect(result.failures.isEmpty)
         #expect(result.output.mixedURL.lastPathComponent == "meet_test_mixed_2.m4a")
@@ -88,7 +88,7 @@ struct RecordingFinalizerTests {
         try earlier.write(to: existing)
         try Data("not audio".utf8).write(to: broken)
 
-        let result = RecordingFinalizer.finalize(RecordingOutput(mixedURL: broken, safariURL: nil, micURL: nil))
+        let result = RecordingFinalizer.finalize(RecordingOutput(folderURL: dir, mixedURL: broken, safariURL: nil, micURL: nil))
 
         #expect(result.failures.count == 1)
         #expect(try Data(contentsOf: existing) == earlier)
@@ -96,14 +96,33 @@ struct RecordingFinalizerTests {
         #expect(leftovers.isEmpty)
     }
 
-    @Test func recordingBaseNameSkipsExistingFiles() throws {
+    @Test func recordingFolderSkipsExistingFolders() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x")
-        try Data().write(to: dir.appendingPathComponent("meet_x_mixed.caf"))
-        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x-2")
-        try Data().write(to: dir.appendingPathComponent("meet_x-2_mic.m4a"))
-        #expect(AudioMixerRecorder.unusedBaseName("meet_x", in: dir) == "meet_x-3")
+        let first = try AudioMixerRecorder.createRecordingFolder("meet_x", in: dir)
+        #expect(first.lastPathComponent == "meet_x")
+        let marker = first.appendingPathComponent("mixed.m4a")
+        try Data([1]).write(to: marker)
+        let second = try AudioMixerRecorder.createRecordingFolder("meet_x", in: dir)
+        #expect(second.lastPathComponent == "meet_x-2")
+        let third = try AudioMixerRecorder.createRecordingFolder("meet_x", in: dir)
+        #expect(third.lastPathComponent == "meet_x-3")
+        #expect(try Data(contentsOf: marker) == Data([1]))
+    }
+
+    @Test func recordingLayoutNamesFilesInsideFolder() {
+        let folder = URL(fileURLWithPath: "/tmp/meet_x", isDirectory: true)
+        let full = AudioMixerRecorder.outputLayout(folder: folder, saveSeparateTracks: true)
+        #expect(full.folderURL == folder)
+        #expect(full.mixedURL.lastPathComponent == "mixed.caf")
+        #expect(full.safariURL?.lastPathComponent == "remote.caf")
+        #expect(full.micURL?.lastPathComponent == "mic.caf")
+        #expect(full.mixedURL.deletingLastPathComponent().lastPathComponent == "meet_x")
+
+        let mixedOnly = AudioMixerRecorder.outputLayout(folder: folder, saveSeparateTracks: false)
+        #expect(mixedOnly.mixedURL.lastPathComponent == "mixed.caf")
+        #expect(mixedOnly.safariURL == nil)
+        #expect(mixedOnly.micURL == nil)
     }
 
     /// Simulates a crash: the CAF is copied while its writer is still open (never finalized).

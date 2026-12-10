@@ -287,10 +287,7 @@ struct ContentView: View {
             }
         }
         if phase == .ready || phase == .preparing, let last = vm.lastRecordingOutput {
-            var text = "保存しました: \(last.mixedURL.lastPathComponent)"
-            if let s = last.safariURL, let m = last.micURL {
-                text += "（個別: \(s.lastPathComponent), \(m.lastPathComponent)）"
-            }
+            let text = "保存しました: \(last.folderURL.lastPathComponent)"
             return Message(kind: .success, text: text, buttons: [
                 MessageButton(title: "再生") { vm.revealOrOpenLastRecording() },
                 MessageButton(title: "Finder で表示") { vm.revealLastRecording() },
