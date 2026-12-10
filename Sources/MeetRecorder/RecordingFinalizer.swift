@@ -40,6 +40,7 @@ enum RecordingFinalizer {
         }
 
         let output = RecordingOutput(
+            folderURL: recording.folderURL,
             mixedURL: finalizeOne(recording.mixedURL),
             safariURL: recording.safariURL.map(finalizeOne),
             micURL: recording.micURL.map(finalizeOne)

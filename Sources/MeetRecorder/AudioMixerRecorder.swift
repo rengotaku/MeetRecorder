@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 
 struct RecordingOutput: Sendable {
+    /// Folder holding every file of one recording (`meet_<timestamp>/`).
+    let folderURL: URL
     let mixedURL: URL
     let safariURL: URL?
     let micURL: URL?
@@ -39,6 +41,17 @@ final class AudioMixerRecorder {
         }
     }
 
+    /// Intermediate (CAF) file URLs for one recording folder: `mixed`, plus `remote` and `mic` when saving separate tracks.
+    static func outputLayout(folder: URL, saveSeparateTracks: Bool) -> RecordingOutput {
+        let ext = RecordingFinalizer.intermediateExtension
+        return RecordingOutput(
+            folderURL: folder,
+            mixedURL: folder.appendingPathComponent("mixed.\(ext)"),
+            safariURL: saveSeparateTracks ? folder.appendingPathComponent("remote.\(ext)") : nil,
+            micURL: saveSeparateTracks ? folder.appendingPathComponent("mic.\(ext)") : nil
+        )
+    }
+
     /// Starts recording and returns the CAF URLs being written.
     func startRecording(in directory: URL, saveSeparateTracks: Bool) throws -> RecordingOutput {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -47,11 +60,11 @@ final class AudioMixerRecorder {
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         let timestamp = formatter.string(from: Date())
 
-        let ext = RecordingFinalizer.intermediateExtension
-        let base = Self.unusedBaseName("meet_\(timestamp)", in: directory)
-        let mixedURL = directory.appendingPathComponent("\(base)_mixed.\(ext)")
-        let safariURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_safari.\(ext)") : nil
-        let micURL = saveSeparateTracks ? directory.appendingPathComponent("\(base)_mic.\(ext)") : nil
+        let folderURL = try Self.createRecordingFolder("meet_\(timestamp)", in: directory)
+        let output = Self.outputLayout(folder: folderURL, saveSeparateTracks: saveSeparateTracks)
+        let mixedURL = output.mixedURL
+        let safariURL = output.safariURL
+        let micURL = output.micURL
 
         let settings = RecordingFinalizer.intermediateSettings
 
@@ -67,8 +80,6 @@ final class AudioMixerRecorder {
         let newMic = try micURL.map {
             try AVAudioFile(forWriting: $0, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         }
-
-        let output = RecordingOutput(mixedURL: mixedURL, safariURL: safariURL, micURL: micURL)
 
         queue.sync {
             self.safariBuffer.reset()
@@ -151,21 +162,21 @@ final class AudioMixerRecorder {
         }
     }
 
-    /// Avoids overwriting an earlier recording (including a CAF left by a crash) that started in the same second.
-    static func unusedBaseName(_ base: String, in directory: URL) -> String {
-        let suffixes = ["mixed", "safari", "mic"]
-        let extensions = [RecordingFinalizer.intermediateExtension, RecordingFinalizer.finalExtension]
-        func isFree(_ name: String) -> Bool {
-            !suffixes.contains { suffix in
-                extensions.contains { ext in
-                    FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(name)_\(suffix).\(ext)").path)
-                }
+    /// Creates a new folder for a recording that started in the same second as an earlier one: `base`, `base-2`, `base-3`, ...
+    /// `createDirectory` without intermediate directories fails if the folder exists, so an existing folder is never reused.
+    static func createRecordingFolder(_ base: String, in directory: URL) throws -> URL {
+        let fileManager = FileManager.default
+        var index = 1
+        while true {
+            let name = index == 1 ? base : "\(base)-\(index)"
+            let url = directory.appendingPathComponent(name, isDirectory: true)
+            if fileManager.fileExists(atPath: url.path) {
+                index += 1
+                continue
             }
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
+            return url
         }
-        if isFree(base) { return base }
-        var index = 2
-        while !isFree("\(base)-\(index)") { index += 1 }
-        return "\(base)-\(index)"
     }
 
     private func makeBuffer(frameCount: Int) -> AVAudioPCMBuffer? {

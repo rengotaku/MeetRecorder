@@ -445,8 +445,8 @@ final class RecorderViewModel: ObservableObject {
     }
 
     func revealLastRecording() {
-        guard let url = lastRecordingOutput?.mixedURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        guard let url = lastRecordingOutput?.folderURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     func openScreenRecordingSettings() {
