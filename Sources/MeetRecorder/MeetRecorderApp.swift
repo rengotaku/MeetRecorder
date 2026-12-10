@@ -60,7 +60,6 @@ struct ContentView: View {
 
     /// 区画の高さ。全状態で同じ高さにして、状態や表示内容が変わっても要素が上下に動かないようにする。
     private enum SlotHeight {
-        static let header: CGFloat = 44
         static let time: CGFloat = 56
         static let source: CGFloat = 86
         static let message: CGFloat = 52
@@ -80,8 +79,6 @@ struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            headerSection
-                .frame(height: SlotHeight.header, alignment: .leading)
             elapsedTimeView
                 .frame(maxWidth: .infinity)
                 .frame(height: SlotHeight.time)
@@ -121,18 +118,6 @@ struct ContentView: View {
         .onAppear { vm.refreshPermissions() }
         .sheet(isPresented: $vm.isShowingAdvancedSettings) {
             AdvancedSettingsView(vm: vm)
-        }
-    }
-
-    // MARK: - ① Header
-
-    private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("MeetRecorder")
-                .font(.title2.bold())
-            Text("パソコンから出る音（Google Meet など）+ マイクの声を録音")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
         }
     }
 
