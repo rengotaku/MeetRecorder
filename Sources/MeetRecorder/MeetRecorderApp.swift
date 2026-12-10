@@ -164,8 +164,8 @@ struct ContentView: View {
         }
     }
 
-    /// 準備前はメーターを出さず、使えるかどうかだけを出す。
-    private var showsMeter: Bool { phase == .ready || phase == .recording }
+    /// メーターは常に出し、取り込みが動いている間だけ有効にする（待機中のテスト音でも動く）。
+    private var isMeterActive: Bool { vm.isMonitoring }
 
     private func sourceBox(
         label: String,
@@ -196,11 +196,8 @@ struct ContentView: View {
                 toneIconButton(visible: hasToneButton && issue == nil && toneAvailable)
             }
             .frame(height: 22)
-            if showsMeter {
-                LevelMeterView(level: level)
-            } else {
-                Color.clear.frame(height: 10)
-            }
+            LevelMeterView(level: isMeterActive ? level : 0)
+                .opacity(isMeterActive ? 1 : 0.35)
             gainRow(value: gain)
         }
         .padding(.horizontal, 10)
@@ -231,17 +228,14 @@ struct ContentView: View {
     }
 
     private func sourceState(reconnecting: Bool, notCapturing: Bool, level: Float) -> (text: String, color: Color) {
-        switch phase {
-        case .preparing:
-            return ("✓ 使えます", .green)
-        case .finalizing:
-            return ("停止", .secondary)
-        case .ready, .recording:
+        // 取り込みが動いていれば、画面の状態によらず今の音の様子を出す
+        if isMeterActive {
             if reconnecting { return ("再接続中", .orange) }
             if notCapturing { return ("停止", .orange) }
             if level < RecorderViewModel.silenceLevelThreshold { return ("無音", .secondary) }
             return ("聞こえています", .green)
         }
+        return phase == .finalizing ? ("停止", .secondary) : ("✓ 使えます", .green)
     }
 
     private func gainRow(value: Binding<Double>) -> some View {
