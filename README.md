@@ -5,6 +5,7 @@
 ## 動作環境
 * macOS 13.0 以降（macOS 13.7.8 で動作確認済み）
 * Swift 5.8 以降（Xcode Command Line Tools のみでビルド可能）
+* テスト（`make test` / `make ci`）は Swift Testing を同梱した Swift 6 以降が必要
 
 ## ビルド方法
 ```bash
