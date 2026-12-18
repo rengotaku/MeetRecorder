@@ -147,4 +147,71 @@ struct RecordingFinalizerTests {
         let reopened = try AVAudioFile(forReading: snapshot)
         #expect(reopened.length > 48_000 * 4)
     }
+
+    @Test func cancelDuringEncodingKeepsCAFAndRemovesPartial() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let caf = dir.appendingPathComponent("meet_test_mixed.caf")
+        try writeCAF(to: caf, frames: 48_000 * 5)
+
+        // 2 回目の確認（1 秒分を書いたあと）でやめる
+        var checks = 0
+        let result = RecordingFinalizer.finalize(
+            RecordingOutput(folderURL: dir, mixedURL: caf, safariURL: nil, micURL: nil),
+            isCancelled: { checks += 1; return checks >= 2 }
+        )
+
+        #expect(result.cancelled)
+        #expect(result.failures.isEmpty)
+        #expect(result.output.mixedURL == caf)
+        #expect(try AVAudioFile(forReading: caf).length == 48_000 * 5)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(leftovers == ["meet_test_mixed.caf"])
+    }
+
+    @Test func cancelKeepsAlreadyEncodedFilesAndSkipsTheRest() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mixed = dir.appendingPathComponent("meet_test_mixed.caf")
+        let remote = dir.appendingPathComponent("meet_test_remote.caf")
+        let mic = dir.appendingPathComponent("meet_test_mic.caf")
+        for url in [mixed, remote, mic] {
+            try writeCAF(to: url, frames: 48_000)
+        }
+
+        // mixed の変換が終わった（m4a ができた）時点でやめる
+        let mixedM4A = mixed.deletingPathExtension().appendingPathExtension("m4a")
+        let result = RecordingFinalizer.finalize(
+            RecordingOutput(folderURL: dir, mixedURL: mixed, safariURL: remote, micURL: mic),
+            isCancelled: { FileManager.default.fileExists(atPath: mixedM4A.path) }
+        )
+
+        #expect(result.cancelled)
+        #expect(result.failures.isEmpty)
+        #expect(result.output.mixedURL == mixedM4A)
+        #expect(result.output.safariURL == remote)
+        #expect(result.output.micURL == mic)
+        #expect(!FileManager.default.fileExists(atPath: mixed.path))
+        #expect(FileManager.default.fileExists(atPath: remote.path))
+        #expect(FileManager.default.fileExists(atPath: mic.path))
+    }
+
+    @Test func notCancelledReportsCancelledFalse() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let caf = dir.appendingPathComponent("meet_test_mixed.caf")
+        try writeCAF(to: caf, frames: 48_000)
+
+        let result = RecordingFinalizer.finalize(RecordingOutput(folderURL: dir, mixedURL: caf, safariURL: nil, micURL: nil))
+
+        #expect(!result.cancelled)
+        #expect(result.output.mixedURL.pathExtension == "m4a")
+    }
+
+    @Test func cancellationFlagStartsUncancelled() {
+        let flag = CancellationFlag()
+        #expect(!flag.isCancelled)
+        flag.cancel()
+        #expect(flag.isCancelled)
+    }
 }

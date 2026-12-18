@@ -49,6 +49,10 @@ final class RecorderViewModel: ObservableObject {
 
     @Published var saveDirectory: URL
     @Published var lastRecordingOutput: RecordingOutput?
+    /// 直前の録音の変換を途中でやめ、CAF のまま残したファイルがあるか
+    @Published var lastRecordingKeptAsCAF = false
+    /// 変換をやめるボタンを押し、変換が止まるのを待っているか
+    @Published var isCancellingFinalize = false
     /// 詳細設定のシートを開いているか（このビルド環境では View 側の @State が使えないため、ここで持つ）
     @Published var isShowingAdvancedSettings = false
 
@@ -63,6 +67,7 @@ final class RecorderViewModel: ObservableObject {
     private var activeObserver: NSObjectProtocol?
     private var recordingStartDate: Date?
     private var finalizeTask: Task<Void, Never>?
+    private var finalizeCancellation: CancellationFlag?
     private var micRestartTask: Task<Void, Never>?
     private var safariReconnectTask: Task<Void, Never>?
     /// True while `startRecording()` waits for monitoring to start; blocks the tone test.
@@ -377,6 +382,7 @@ final class RecorderViewModel: ObservableObject {
             mixer.updateGains(safari: Float(safariGain), mic: Float(micGain))
             let output = try mixer.startRecording(in: saveDirectory, saveSeparateTracks: saveSeparateTracks)
             lastRecordingOutput = output
+            lastRecordingKeptAsCAF = false
             recordingStartDate = Date()
             elapsedSeconds = 0
             isRecording = true
@@ -397,26 +403,40 @@ final class RecorderViewModel: ObservableObject {
         recordingStartDate = nil
         if let recorded {
             lastRecordingOutput = recorded
-            // 取得を止めている間も「保存中」と出すため、先に立てる
+            lastRecordingKeptAsCAF = false
+            // 取得を止めている間も「保存中」と出し、変換をやめるボタンも押せるようにするため、先に立てる
+            finalizeCancellation = CancellationFlag()
+            isCancellingFinalize = false
             isFinalizing = true
         }
         // 録音を止めたら取得も止める（テストには戻らない）。録音ファイルは閉じ終えているので保存に影響しない
         await stopMonitoring()
-        guard let recorded else { return }
+        guard let recorded, let cancellation = finalizeCancellation else { return }
         let task = Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                RecordingFinalizer.finalize(recorded)
+                RecordingFinalizer.finalize(recorded, isCancelled: { cancellation.isCancelled })
             }.value
             guard let self else { return }
             self.lastRecordingOutput = result.output
+            self.lastRecordingKeptAsCAF = result.cancelled
             if !result.failures.isEmpty {
                 self.errorMessage = result.failures.joined(separator: "\n")
             }
             self.isFinalizing = false
+            self.isCancellingFinalize = false
+            self.finalizeCancellation = nil
             self.finalizeTask = nil
         }
         finalizeTask = task
         await task.value
+    }
+
+    /// 保存中の m4a への変換をやめる。変換し終えたファイルは m4a、それ以外は CAF のまま残る。
+    /// 変換は 1 秒分ずつ進むので、押してから 1 秒ほどで録音を始められる画面に戻る。
+    func cancelFinalizing() {
+        guard isFinalizing, let cancellation = finalizeCancellation else { return }
+        cancellation.cancel()
+        isCancellingFinalize = true
     }
 
     /// Stops any recording in progress and waits until its files are finalized. Used before the app quits.
