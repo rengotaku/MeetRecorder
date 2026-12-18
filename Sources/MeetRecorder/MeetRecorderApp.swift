@@ -269,7 +269,12 @@ struct ContentView: View {
     /// お知らせ欄に出すのは 1 件だけ。優先順はエラー → 録音中の警告 → テスト音 → 保存完了 → 案内。
     private var currentMessage: Message {
         if let error = vm.errorMessage {
-            return Message(kind: .error, text: error, buttons: errorButtons(for: error))
+            // 録音中のエラーが残ったまま保存中になっても、変換はやめられるようにする
+            var buttons = errorButtons(for: error)
+            if phase == .finalizing && !vm.isCancellingFinalize {
+                buttons.append(cancelFinalizingButton)
+            }
+            return Message(kind: .error, text: error, buttons: buttons)
         }
         if phase == .recording, let warning = silenceWarning {
             return Message(kind: .warning, text: warning)
@@ -307,9 +312,13 @@ struct ContentView: View {
                 return Message(kind: .progress, text: "変換をやめています…")
             }
             return Message(kind: .progress, text: "m4a に変換しています。テスト録音ならやめても構いません", buttons: [
-                MessageButton(title: "変換をやめる") { vm.cancelFinalizing() },
+                cancelFinalizingButton,
             ])
         }
+    }
+
+    private var cancelFinalizingButton: MessageButton {
+        MessageButton(title: "変換をやめる") { vm.cancelFinalizing() }
     }
 
     private func errorButtons(for message: String) -> [MessageButton] {
