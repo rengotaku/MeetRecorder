@@ -269,7 +269,12 @@ struct ContentView: View {
     /// お知らせ欄に出すのは 1 件だけ。優先順はエラー → 録音中の警告 → テスト音 → 保存完了 → 案内。
     private var currentMessage: Message {
         if let error = vm.errorMessage {
-            return Message(kind: .error, text: error, buttons: errorButtons(for: error))
+            // 録音中のエラーが残ったまま保存中になっても、変換はやめられるようにする
+            var buttons = errorButtons(for: error)
+            if phase == .finalizing && !vm.isCancellingFinalize {
+                buttons.append(cancelFinalizingButton)
+            }
+            return Message(kind: .error, text: error, buttons: buttons)
         }
         if phase == .recording, let warning = silenceWarning {
             return Message(kind: .warning, text: warning)
@@ -287,7 +292,9 @@ struct ContentView: View {
             }
         }
         if phase == .ready || phase == .preparing, let last = vm.lastRecordingOutput {
-            let text = "保存しました: \(last.folderURL.lastPathComponent)"
+            let text = vm.lastRecordingKeptAsCAF
+                ? "変換せずに保存しました（CAF）: \(last.folderURL.lastPathComponent)"
+                : "保存しました: \(last.folderURL.lastPathComponent)"
             return Message(kind: .success, text: text, buttons: [
                 MessageButton(title: "再生") { vm.revealOrOpenLastRecording() },
                 MessageButton(title: "Finder で表示") { vm.revealLastRecording() },
@@ -301,8 +308,17 @@ struct ContentView: View {
         case .recording:
             return Message(kind: .info, text: "取得が止まったり無音が続いたりすると、ここに表示します")
         case .finalizing:
-            return Message(kind: .progress, text: "保存が終わるとファイル名を表示します")
+            if vm.isCancellingFinalize {
+                return Message(kind: .progress, text: "変換をやめています…")
+            }
+            return Message(kind: .progress, text: "m4a に変換しています。テスト録音ならやめても構いません", buttons: [
+                cancelFinalizingButton,
+            ])
         }
+    }
+
+    private var cancelFinalizingButton: MessageButton {
+        MessageButton(title: "変換をやめる") { vm.cancelFinalizing() }
     }
 
     private func errorButtons(for message: String) -> [MessageButton] {
