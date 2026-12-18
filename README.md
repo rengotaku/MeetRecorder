@@ -12,7 +12,7 @@ make app
 ```
 `dist/MeetRecorder.app` が生成され、アドホック署名されます。
 
-テストは `make test` で実行します。
+テストは `make test` で実行します。PR を出す前は `make ci`（build と test）を通してください。PR と main への push では GitHub Actions が同じ `make ci` を実行します。
 
 ### 署名（初回だけ）
 ```bash

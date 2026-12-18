@@ -1,4 +1,4 @@
-.PHONY: help build test app icon signing-cert
+.PHONY: help build test ci app icon signing-cert
 
 # Command Line Tools ships the swift-testing macro plugin outside the default search path.
 TESTING_PLUGIN_DIR := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
@@ -12,6 +12,8 @@ build: ## swift build（デバッグ）
 
 test: ## テストを実行する
 	swift test $(TEST_FLAGS)
+
+ci: build test ## CI で走らせる検証（build と test）。PR の前にも実行する
 
 app: ## dist/MeetRecorder.app を作る
 	./scripts/build_app.sh
